@@ -34,3 +34,9 @@ perfil-bradesco/
 
 # Downloads temporarios do robo do extrato
 .dl/
+
+# Extratos do robo de ontem/fim de semana (so no PC)
+EXTRATOS ONTEM/
+
+# Navegador proprio do robo de ontem (so no PC)
+perfil-chrome-ontem/

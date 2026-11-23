@@ -94,6 +94,37 @@ Feriados nacionais (incluindo Carnaval, Sexta-feira Santa e Corpus Christi) já
 são pulados. Feriado da sua cidade/estado: adicione no `banco.json`:
 `"feriados": ["2026-01-20"]`.
 
+### Ontem (na segunda, o fim de semana)
+
+Baixa sempre o dia anterior, sem olhar feriado, e salva numa pasta própria,
+**`EXTRATOS ONTEM`**:
+
+| Rodando na… | Baixa |
+|---|---|
+| segunda | sexta, sábado e domingo |
+| terça a sexta | o dia anterior |
+| sábado / domingo | nada |
+
+- clique duas vezes em **BAIXAR-EXTRATO-ONTEM-WINDOWS.bat** (ou **...-MAC.command**);
+- ou no terminal: `node scripts/extrato-ontem.js` (`--mostrar` só mostra o período).
+
+Usa um navegador próprio (`perfil-chrome-ontem/`), então pode rodar junto com o
+robô dos 7 dias.
+
+### Data escolhida (ex.: feriado)
+
+Para um dia que o robô de ontem não pegou (ex.: o feriado de sexta): pergunta a
+data (e, se quiser, até que data) e salva também em `EXTRATOS ONTEM`.
+
+- clique duas vezes em **BAIXAR-EXTRATO-DATA-WINDOWS.bat** (ou **...-MAC.command**);
+- ou no terminal: `node scripts/extrato-data.js 19/11/2026` (ou `19/11/2026 22/11/2026`).
+
+Usa o mesmo navegador do robô de ontem: rode um depois do outro.
+
+> Os arquivos `BAIXAR-...` precisam ficar **nesta pasta**. Para levar à Área de
+> Trabalho, crie um **atalho** (botão direito → Enviar para → Área de trabalho),
+> não copie nem mova o arquivo.
+
 ## O que este robô não faz
 
 Não resolve o "prove que você é humano" — quem resolve é você, quando aparecer.

@@ -24,8 +24,13 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const RAIZ = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const PASTA = path.join(RAIZ, 'extratos');
-const PERFIL = path.join(RAIZ, 'perfil-chrome'); // perfil fixo do navegador (fica so no PC)
+/* pasta de saida: padrao "extratos"; outro robo pode trocar pela variavel
+   EXTRATO_PASTA (ex.: o extrato-ontem.js usa "EXTRATOS ONTEM") */
+const PASTA = path.resolve(RAIZ, process.env.EXTRATO_PASTA || 'extratos');
+/* perfil fixo do navegador (fica so no PC). Outro robo pode usar um perfil
+   PROPRIO pela variavel EXTRATO_PERFIL, para rodar ao mesmo tempo que este
+   (dois robos nao conseguem abrir o mesmo perfil juntos). */
+const PERFIL = path.resolve(RAIZ, process.env.EXTRATO_PERFIL || 'perfil-chrome');
 const URL_BANCO = process.env.BANCO_URL
   || 'https://ibpj.sicredi.com.br/ib-view/loginpj/preauth.html';
 const VERSAO = 'extrato v38 (le TODAS as contas pela janela Pesquisar Contas: link trocarConta + paginas link-pagina)';
