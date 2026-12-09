@@ -108,8 +108,9 @@ Baixa sempre o dia anterior, sem olhar feriado, e salva numa pasta própria,
 - clique duas vezes em **BAIXAR-EXTRATO-ONTEM-WINDOWS.bat** (ou **...-MAC.command**);
 - ou no terminal: `node scripts/extrato-ontem.js` (`--mostrar` só mostra o período).
 
-Usa um navegador próprio (`perfil-chrome-ontem/`), então pode rodar junto com o
-robô dos 7 dias.
+Usa o mesmo navegador do robô dos 7 dias (`perfil-chrome/`), que o banco já
+reconhece — por isso os robôs de extrato rodam **um de cada vez**. (Um navegador
+separado passou a ser barrado pelo "Dispositivo de Segurança" do Sicredi.)
 
 ### Data escolhida (ex.: feriado)
 
@@ -120,6 +121,30 @@ data (e, se quiser, até que data) e salva também em `EXTRATOS ONTEM`.
 - ou no terminal: `node scripts/extrato-data.js 19/11/2026` (ou `19/11/2026 22/11/2026`).
 
 Usa o mesmo navegador do robô de ontem: rode um depois do outro.
+
+### Mês inteiro + planilha de taxas, tarifas e estornos
+
+Baixa o extrato do **mês inteiro** de todas as contas (se o mês não acabou, até
+ontem) em `EXTRATOS MES/AAAA-MM/` e, no fim, monta a planilha
+`taxas-tarifas_AAAA-MM.xlsx` na mesma pasta:
+
+- **Resumo** — por empresa/conta: tarifas do banco, cobranças da maquininha,
+  reembolsos (ex.: "REEMBOLSO POS SICREDI"), estornos/ressarcimentos, e
+  **se houve ou não estorno** (separado para tarifas e para maquininha);
+- **Cobrancas** — cada tarifa debitada e se foi estornada (e quando);
+- **Estornos** — cada devolução e a cobrança a que corresponde;
+- **Pendentes** — "TARIFAS PENDENTES" (ainda vão cair);
+- **Conferir** — débitos que não parecem pagamento comum e não foram reconhecidos.
+
+Como rodar:
+
+- **BAIXAR-EXTRATO-MES-WINDOWS.bat** (ou **...-MAC.command**): pergunta o mês, baixa e monta a planilha;
+- **PLANILHA-TAXAS-WINDOWS.bat** (ou **...-MAC.command**): só refaz a planilha com o que já foi baixado;
+- ou no terminal: `node scripts/extrato-mes.js 11/2026` (`--so-planilha`, `--mostrar`).
+
+Usa só o extrato bancário: a taxa de cada venda da maquininha **não** aparece
+nele (as vendas entram líquidas). O extrato traz conta e nome da empresa, não o
+CNPJ. Usa o mesmo navegador do robô de ontem: rode um depois do outro.
 
 > Os arquivos `BAIXAR-...` precisam ficar **nesta pasta**. Para levar à Área de
 > Trabalho, crie um **atalho** (botão direito → Enviar para → Área de trabalho),

@@ -21,9 +21,10 @@ import { fileURLToPath } from 'node:url';
 const RAIZ = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 /* pasta PROPRIA deste robo, separada da "extratos" dos outros */
 const PASTA_ONTEM = 'EXTRATOS ONTEM';
-/* navegador PROPRIO deste robo: assim ele roda junto com o robo normal,
-   que usa o "perfil-chrome" */
-const PERFIL_ONTEM = 'perfil-chrome-ontem';
+/* navegador que o banco JA reconhece (o mesmo do robo dos 7 dias). O perfil
+   separado "perfil-chrome-ontem" passou a ser barrado pelo Dispositivo de
+   Seguranca. Consequencia: os robos de extrato rodam um de cada vez. */
+const PERFIL_ONTEM = 'perfil-chrome';
 const dd2 = (n) => String(n).padStart(2, '0');
 const br = (d) => `${dd2(d.getDate())}/${dd2(d.getMonth() + 1)}/${d.getFullYear()}`;
 const somaDias = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);

@@ -9,7 +9,9 @@
     "autorizar-email": "node scripts/autorizar-gmail.js"
   },
   "dependencies": {
+    "exceljs": "^4.4.0",
     "googleapis": "^144.0.0",
-    "playwright": "^1.48.0"
+    "playwright": "^1.48.0",
+    "xlsx": "0.18.5"
   }
 }

@@ -148,12 +148,53 @@ async function senhaPeloTeclado(page, senha) {
 
 const naOferta = (page) => /oferta|warsaw|diagnostico/i.test(page.url());
 
+/* ja esta DENTRO da conta? (fora das telas de acesso/seguranca e com "Sair") */
+async function dentroDaConta(page) {
+  const url = page.url();
+  if (naOferta(page) || /preauth|loginpj/i.test(url) || !/sicredi/i.test(url)) return false;
+  return await page.getByText(/^\s*sair\s*$/i).first().isVisible({ timeout: 800 }).catch(() => false);
+}
+
+/* O banco pediu o "Dispositivo de Seguranca" e nao deixou o robo passar. O robo
+   NAO tenta contornar essa verificacao: volta para a tela de acesso e ESPERA
+   VOCE entrar na conta nesta mesma janela. Quando a conta aparecer, continua
+   sozinho. (Mesma ideia do "prove que voce e humano" no robo da maquininha.) */
+async function esperarLoginManual(page, b, minutos = 15) {
+  const linha = '='.repeat(70);
+  console.log(`\n${linha}`);
+  console.log('  O SICREDI PEDIU O "DISPOSITIVO DE SEGURANCA" E NAO DEIXOU O ROBO ENTRAR.');
+  console.log('  Faca o login VOCE MESMO na janela do robo (CNPJ, usuario e senha):');
+  console.log(`     CNPJ: ${b.cnpj}`);
+  console.log('  Nao clique em "Download" nem instale nada por essa janela.');
+  console.log(`  Quando a sua conta aparecer, o robo continua sozinho (espero ate ${minutos} min).`);
+  console.log(`${linha}\x07\n`);
+  await page.goto(URL_BANCO, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+  await page.bringToFront().catch(() => {});
+  const fim = Date.now() + minutos * 60000;
+  let avisouOferta = false;
+  while (Date.now() < fim) {
+    if (page.isClosed()) throw new Error('A janela do robo foi fechada durante o login manual.');
+    if (await dentroDaConta(page)) { console.log('  Entrou na conta. Continuando...\n'); return true; }
+    if (naOferta(page) && !avisouOferta) {
+      avisouOferta = true;
+      console.log('  (a tela do Dispositivo apareceu de novo nesta janela — volte para a tela de acesso e tente o login;');
+      console.log('   se ela continuar aparecendo so aqui, me avise: o banco nao esta aceitando a janela do robo.)');
+    }
+    await espera(2000);
+  }
+  throw new Error(`Ninguem entrou na conta em ${minutos} minutos (tela do Dispositivo de Seguranca).`);
+}
+
 /* login com retentativa: o Sicredi as vezes intercala a tela do "Dispositivo
    de Seguranca" (ofertaWarsaw.html) antes/depois do login. Nao instalamos nada
    — voltamos para a tela de acesso e tentamos de novo. Com o perfil fixo do
    Chrome, a confianca do dispositivo tende a ficar salva e a passar. */
 async function fazerLogin(page, b) {
+  let ofertas = 0;
   for (let t = 1; t <= 5; t++) {
+    /* duas vezes seguidas na tela do Dispositivo: para de insistir (insistir
+       nao resolve e pode bloquear o acesso) e passa o login para voce */
+    if (ofertas >= 2) return await esperarLoginManual(page, b);
     try {
       await page.goto(URL_BANCO, { waitUntil: 'domcontentloaded', timeout: 60000 });
       await espera(2500);
@@ -170,7 +211,7 @@ async function fazerLogin(page, b) {
       await digitarReal(cnpj, b.cnpj);
       await clicar(page, [/acessar/i], { timeout: 12000 });
       await espera(4000);
-      if (naOferta(page)) { console.log('  -> Dispositivo de Seguranca. Nao instalo nada; tento de novo.'); await espera(2000); continue; }
+      if (naOferta(page)) { ofertas++; console.log('  -> Dispositivo de Seguranca. Nao instalo nada; tento de novo.'); await espera(2000); continue; }
       console.log('Login 2/2: usuario e senha (teclado da tela)');
       await digitarReal(campoTexto(page), b.login);
       await espera(600);
@@ -178,13 +219,15 @@ async function fazerLogin(page, b) {
       await espera(500);
       await clicar(page, [/acessar/i], { timeout: 12000 });
       await espera(6000);
-      if (naOferta(page)) { console.log('  -> Dispositivo de Seguranca depois da senha. Tento de novo.'); await espera(2000); continue; }
+      if (naOferta(page)) { ofertas++; console.log('  -> Dispositivo de Seguranca depois da senha. Tento de novo.'); await espera(2000); continue; }
       return true; // entrou
     } catch (e) {
+      if (naOferta(page)) ofertas++;
       console.log(`  tentativa ${t} nao completou (${String(e.message).split('\n')[0]}); tentando de novo...`);
       await espera(2500);
     }
   }
+  if (ofertas) return await esperarLoginManual(page, b);
   throw new Error('O Sicredi ficou preso na tela do "Dispositivo de Seguranca" '
     + '(ofertaWarsaw.html) e nao deixou passar para a conta. Esse e o anti-fraude '
     + 'do banco. Tente: (1) rodar de novo — as vezes passa na 2a; (2) abrir o site '
@@ -207,7 +250,7 @@ async function abrirExtrato(page) {
      entao o menu "Extrato" nem aparece. Espera carregar; se nao achar, recarrega
      e tenta mais uma vez antes de desistir. */
   for (let i = 0; i < 2; i++) {
-    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+    await page.waitForLoadState('load', { timeout: 15000 }) /* 'networkidle' nunca chega no IB (chat/banners): gastava 15s */.catch(() => {});
     try {
       await clicar(page, [/^extrato$/i, /extrato/i], { timeout: 20000 });
       await espera(3000);
@@ -635,7 +678,7 @@ async function selecionarContaModal(page, c) {
       if (await combo.count().catch(() => 0)) {
         await combo.selectOption(c.comboValue);
         await espera(3000);
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await page.waitForLoadState('load', { timeout: 15000 }) /* 'networkidle' nunca chega no IB (chat/banners): gastava 15s */.catch(() => {});
         return;
       }
     } catch { /* cai para o goto por ID abaixo */ }
@@ -652,7 +695,7 @@ async function selecionarContaModal(page, c) {
     }, c.id).catch(() => false);
     if (ok) {
       await espera(2500);
-      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+      await page.waitForLoadState('load', { timeout: 15000 }) /* 'networkidle' nunca chega no IB (chat/banners): gastava 15s */.catch(() => {});
       return;
     }
   }
@@ -684,7 +727,54 @@ async function selecionarContaModal(page, c) {
   await espera(2500);
 }
 
-async function baixarPlanilha(page, conta, ofx) {
+/* Espera o banco TERMINAR a consulta do periodo antes de gerar o arquivo.
+   Contas com muito movimento demoram; se clicar antes, o banco responde
+   "Para gerar um documento OFX e necessario consultar um periodo que contenha
+   lancamentos". Sinal de pronto: o texto "Dados referentes ao periodo DE a ATE"
+   com as datas pedidas — OU um aviso de que nao ha lancamentos (conta parada:
+   ai nao adianta esperar). NAO espera a "rede parar": a pagina do banco fica
+   sempre carregando algo (banners, chat) e isso so gastava 30s por conta. */
+async function esperarConsulta(page, de, ate, ms = 60000) {
+  if (de && ate) {
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    const re = new RegExp(`per[ií]odo\\s+(de\\s+)?${esc(de)}\\s+a\\s+${esc(ate)}`, 'i');
+    const vazio = /n[aã]o (h[aá]|existem?|foram encontrad[oa]s?) lan[cç]amentos|nenhum lan[cç]amento|sem lan[cç]amentos/i;
+    /* procura no TEXTO INTEIRO da pagina: as datas vem em negrito (<b>), em
+       pedacos separados, e a busca por elemento nao as junta */
+    const ok = await page.waitForFunction(
+      ([src, srcVazio]) => {
+        const t = (document.body.innerText || '').replace(/\s+/g, ' ');
+        return new RegExp(src, 'i').test(t) || new RegExp(srcVazio, 'i').test(t);
+      },
+      [re.source, vazio.source], { timeout: ms, polling: 500 },
+    ).then(() => true).catch(() => false);
+    if (!ok) console.log(`  (o extrato de ${de} a ${ate} demorou para aparecer — tento gerar mesmo assim)`);
+  }
+  await espera(1500);
+}
+
+const avisoSemLancamentos = (page) => page.getByText(/necess[aá]rio consultar um per[ií]odo que contenha lan[cç]amentos/i)
+  .first().isVisible({ timeout: 1500 }).catch(() => false);
+
+async function baixarPlanilha(page, conta, ofx, de, ate) {
+  /* OFX: se o banco disser que a consulta nao tem lancamentos (ainda estava
+     carregando), pesquisa de novo, espera carregar e tenta outra vez (ate 3x) */
+  if (ofx) {
+    for (let t = 1; t <= 3; t++) {
+      try { return await baixarArquivo(page, conta, ofx); }
+      catch (e) {
+        if (!(await avisoSemLancamentos(page)) || t >= 3) throw e;
+        console.log(`  banco disse "sem lancamentos" (consulta ainda carregando) — pesquisando de novo (${t}/2)...`);
+        await clicar(page, [/pesquisar/i, /consultar/i], { timeout: 8000 }).catch(() => {});
+        await espera(3000);
+        await esperarConsulta(page, de, ate);
+      }
+    }
+  }
+  return await baixarArquivo(page, conta, ofx);
+}
+
+async function baixarArquivo(page, conta, ofx) {
   const extPref = ofx ? '.ofx' : '.xls';
   const destino = path.join(PASTA, `extrato_${limpo(conta.label)}_${dataArquivo || hoje()}${extPref}`);
   /* escuta o download no CONTEXTO (pega tambem se abrir em outra aba/popup) */
@@ -872,7 +962,10 @@ async function main() {
             try { await clicar(page, [/pesquisar/i, /consultar/i, /buscar/i, /filtrar/i, /aplicar/i, /visualizar/i], { timeout: 6000 }); }
             catch { /* extrato ja carregado */ }
             await espera(3000);
-            const nome = await baixarPlanilha(page, conta, OPT.ofx);
+            /* so o OFX precisa esperar a consulta terminar (a Planilha sempre
+               funcionou sem isso — esperar aqui so deixava tudo mais lento) */
+            if (OPT.ofx) await esperarConsulta(page, OPT.de, OPT.ate);
+            const nome = await baixarPlanilha(page, conta, OPT.ofx, OPT.de, OPT.ate);
             console.log(`  ok: ${nome} (${dur(Date.now() - tc)})`);
             ok.push(conta.label); feito = true; reabSeguidas = 0; // baixou: zera a cascata
           } catch (e) {
