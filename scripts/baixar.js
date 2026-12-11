@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.62 (--aluguel: confere a aba Debitos e ajustes ativa; detector de seletor so pelos botoes Jan..Dez; cascata de 5 jeitos de selecionar o mes, conferindo no motor)';
+const VERSAO = 'v11.64 (--aluguel: detector de seletor aberto pelos sinais reais do portal (classe osui-tooltip--is-open / aria-hidden do balao) — antes achava aberto com ele fechado e nem clicava no icone)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -660,16 +660,33 @@ const ICONE_MES = '[data-testid="calendar-trigger-icon-month"]';
 const GATILHO_MES = `.osui-tooltip__content:has(${ICONE_MES})`;
 const BOTAO_MES = '.flatpickr-monthSelect-month';
 
-/* O seletor de MES esta aberto? Vale: o tooltip com a classe de aberto, ou os
-   botoes Jan..Dez com tamanho na tela (o calendario e inline, existe no HTML
-   mesmo fechado; so ganha tamanho quando o balao abre). */
+/* O seletor de MES esta aberto DE VERDADE? Os botoes Jan..Dez existem no HTML
+   mesmo fechado (calendario inline dentro do balao do tooltip), e o portal
+   esconde o balao de um jeito que "tem tamanho na tela" NAO pega — o robo
+   achava que estava aberto e a pessoa via fechado. Sinais confirmados nos HTMLs
+   salvos: fechado = balao com aria-hidden="true" e tooltip SEM a classe
+   osui-tooltip--is-open. Entao: aberto = tooltip DO ICONE DO MES com a classe
+   osui-tooltip--is-open, OU balao com aria-hidden="false" e visivel de fato
+   (olhando display/visibility/opacity dele E dos pais). */
 async function seletorMesAberto(page) {
-  // (NAO uso a classe osui-tooltip--is-open: a aba Pagos tem um tooltip igual,
-  //  com o calendario de DATAS, e o detector aceitava ele por engano.)
-  return await comTimeout(page.evaluate((sel) => {
-    const vis = (el) => { const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false; const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity || '1') > 0.05; };
-    return [...document.querySelectorAll(sel)].filter(vis).length >= 6;
-  }, BOTAO_MES), 2500, 'seletorMesAberto').catch(() => false);
+  return await comTimeout(page.evaluate(({ icone }) => {
+    const img = document.querySelector(icone);
+    const tip = img && img.closest('.osui-tooltip');
+    if (tip && tip.classList.contains('osui-tooltip--is-open')) return true;
+    const cont = tip && tip.querySelector('.osui-tooltip__content');
+    const idBalao = cont && (cont.getAttribute('describedby') || cont.getAttribute('aria-describedby'));
+    const balao = (idBalao && document.getElementById(idBalao))
+      || document.querySelector('.osui-tooltip__balloon-wrapper:has(.osui-monthpicker)')
+      || (document.querySelector('.osui-monthpicker') && document.querySelector('.osui-monthpicker').closest('.osui-tooltip__balloon-wrapper'));
+    if (!balao) return false;
+    if (balao.getAttribute('aria-hidden') === 'true') return false;
+    for (let el = balao; el && el !== document.body; el = el.parentElement) {
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+    }
+    const r = balao.getBoundingClientRect();
+    return r.width >= 50 && r.height >= 50;
+  }, { icone: ICONE_MES }), 2500, 'seletorMesAberto').catch(() => false);
 }
 /* LE o que o seletor mostra: o ano (input cur-year; senao o ano do aria-label
    dos botoes, "Dezembro 1, 2026") e o mes marcado (.selected). */
@@ -682,7 +699,11 @@ async function lerSeletorMes(page) {
     const bts = [...cal.querySelectorAll(sel)];
     if (!ano) for (const b of bts) { const m = (b.getAttribute('aria-label') || '').match(/(19|20)\d{2}/); if (m) { ano = parseInt(m[0], 10); break; } }
     const s = bts.find(b => b.classList.contains('selected'));
-    const vis = (el) => { const r = el.getBoundingClientRect(); return r.width >= 2 && r.height >= 2; };
+    const vis = (el) => {
+      const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
+      for (let e = el; e && e !== document.body; e = e.parentElement) { const st = getComputedStyle(e); if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05 || e.getAttribute('aria-hidden') === 'true') return false; }
+      return true;
+    };
     // o que o MOTOR tem selecionado (fonte da verdade) e o que esta nos inputs
     let fp = null;
     for (const el of cal.querySelectorAll('input')) if (el._flatpickr) { fp = el._flatpickr; break; }
@@ -722,6 +743,38 @@ async function clicarSetaAno(page, prev) {
     if (await clicarNoSeletor(page, b)) return true;
   }
   return false;
+}
+/* Aplicar do seletor de MES, em cascata e CONFERINDO: depois de cada jeito, le
+   o rotulo do card e se o balao fechou. Se fechou e o rotulo nao mudou, o
+   Aplicar rodou mas o portal ainda tinha o valor antigo (problema de evento,
+   nao de clique) — devolve pra rodada seguinte tentar gerar o evento. */
+async function aplicarMes(page, conta, rotuloOk, lerRotulo) {
+  const btn = page.locator('[data-testid="button-apply-filter-month"], .custom-month-picker-controls-btns button.btn-apply, button.btn-apply').first();
+  if (!(await btn.count().catch(() => 0))) { console.log(`  ${conta.nome}: nao achei o botao Aplicar do seletor de mes.`); return { lbl: await lerRotulo(), fechou: false }; }
+  // Avisa o OutSystems do valor dos campos (input/change/blur), caso ele escute
+  // o evento do campo e nao o do motor.
+  await comTimeout(page.evaluate(() => {
+    const cal = document.querySelector('.osui-monthpicker') || document;
+    for (const el of cal.querySelectorAll('input')) for (const t of ['input', 'change', 'blur']) el.dispatchEvent(new Event(t, { bubbles: true }));
+  }), 2500, 'eventos do campo').catch(() => {});
+  await espera(300);
+  const jeitos = [
+    ['clique real', async () => { await clicarNoSeletor(page, btn); }],
+    ['click() no botao', async () => { await btn.evaluate(el => el.click()); }],
+    ['eventos de mouse', async () => { await btn.evaluate(el => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); }); }],
+  ];
+  let lbl = '', fechou = false;
+  for (const [nome, fazer] of jeitos) {
+    try { await fazer(); } catch (e) { console.log(`  ${conta.nome}: (Aplicar por ${nome} falhou: ${e.message.split('\n')[0]})`); }
+    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+    await espera(1500);
+    lbl = await lerRotulo();
+    fechou = !(await seletorMesAberto(page));
+    if (rotuloOk(lbl)) { console.log(`  ${conta.nome}: Aplicar (${nome}) -> "${lbl}".`); return { lbl, fechou }; }
+    console.log(`  ${conta.nome}: Aplicar (${nome}) -> rotulo "${lbl || '?'}", seletor ${fechou ? 'FECHOU' : 'segue aberto'}.`);
+    if (fechou) break; // aplicou de verdade e nao mudou: clicar de novo nao resolve
+  }
+  return { lbl, fechou };
 }
 async function definirMesAluguel(page, conta, ano, mesIdx) {
   const curto = MESES_CURTO[mesIdx];
@@ -801,13 +854,42 @@ async function definirMesAluguel(page, conta, ano, mesIdx) {
     }
     console.log(`  ${conta.nome}: mes ${curto}/${ano} selecionado (${comoFoi}) — motor "${info.motor || '?'}", marcado "${info.mesMarcado || '?'}", campo "${info.visivel || info.oculto || '?'}".`);
 
-    // 4) APLICA (se o balao ainda estiver aberto) e CONFERE o rotulo do card.
-    if (await seletorMesAberto(page)) {
-      try { await aplicarPeriodo(page); }
-      catch { await clicar(page, [/^\s*aplicar\s*$/i, /aplicar/i], { timeout: 4000 }).catch(() => {}); }
+    // 3b) Rodadas 2 e 3: o mes JA estava selecionado e mesmo assim o Aplicar
+    //     nao colou — entao o portal nao recebeu o EVENTO da troca. Forco um:
+    //     rodada 2 = clica OUTRO mes e volta pro certo (click() no elemento);
+    //     rodada 3 = digita MM/AAAA no campo com teclas reais + Enter + Tab.
+    if (rodada === 2) {
+      const outro = (mesIdx + 11) % 12;
+      const bOutro = page.locator(`${BOTAO_MES}[aria-label^="${MESES_PT[outro]} 1, ${ano}"]`).first();
+      if (await bOutro.count().catch(() => 0)) {
+        await bOutro.evaluate(el => el.click()).catch(() => {}); await espera(500);
+        await alvo.evaluate(el => el.click()).catch(() => {}); await espera(500);
+        info = await lerSeletorMes(page);
+        console.log(`  ${conta.nome}: troquei ${MESES_CURTO[outro]} -> ${curto} pra gerar o evento — motor "${info.motor || '?'}", campo "${info.visivel || info.oculto || '?'}".`);
+      }
+    } else if (rodada === 3) {
+      const inp = page.locator('.osui-monthpicker input[type=text]').first();
+      if (await inp.count().catch(() => 0)) {
+        try {
+          await inp.click({ timeout: 2000, force: true });
+          await page.keyboard.press('Control+A'); await page.keyboard.press('Delete');
+          await page.keyboard.type(`${mm}/${ano}`, { delay: 70 });
+          await page.keyboard.press('Enter'); await espera(300); await page.keyboard.press('Tab');
+        } catch (e) { console.log(`  ${conta.nome}: (digitar no campo falhou: ${e.message.split('\n')[0]})`); }
+        await espera(500);
+        info = await lerSeletorMes(page);
+        console.log(`  ${conta.nome}: digitei ${mm}/${ano} no campo — motor "${info.motor || '?'}", campo "${info.visivel || info.oculto || '?'}".`);
+      }
     }
-    await espera(2000);
-    lbl = await lerRotulo();
+
+    // 4) APLICA em cascata (conferindo) e CONFERE o rotulo do card.
+    if (await seletorMesAberto(page)) {
+      const r = await aplicarMes(page, conta, rotuloOk, lerRotulo);
+      lbl = r.lbl;
+    } else {
+      await espera(1500);
+      lbl = await lerRotulo();
+    }
     console.log(`  ${conta.nome}: periodo mostrado depois: "${lbl || '(nao li)'}"`);
     if (rotuloOk(lbl)) { console.log(`  ${conta.nome}: periodo aplicado -> ${longo}/${ano}`); return; }
     console.log(`  ${conta.nome}: o periodo nao ficou ${longo}/${ano} (rodada ${rodada}), tentando de novo...`);
