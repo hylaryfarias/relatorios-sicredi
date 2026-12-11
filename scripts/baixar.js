@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.61 (--aluguel: seletores reais da tela Debitos e ajustes — icone calendar-trigger-icon-month, le ano/mes do seletor, clica o mes, Aplicar e confere o rotulo antes de exportar)';
+const VERSAO = 'v11.62 (--aluguel: confere a aba Debitos e ajustes ativa; detector de seletor so pelos botoes Jan..Dez; cascata de 5 jeitos de selecionar o mes, conferindo no motor)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -664,8 +664,9 @@ const BOTAO_MES = '.flatpickr-monthSelect-month';
    botoes Jan..Dez com tamanho na tela (o calendario e inline, existe no HTML
    mesmo fechado; so ganha tamanho quando o balao abre). */
 async function seletorMesAberto(page) {
+  // (NAO uso a classe osui-tooltip--is-open: a aba Pagos tem um tooltip igual,
+  //  com o calendario de DATAS, e o detector aceitava ele por engano.)
   return await comTimeout(page.evaluate((sel) => {
-    if (document.querySelector('.osui-tooltip.custom-range-picker.osui-tooltip--is-open')) return true;
     const vis = (el) => { const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false; const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity || '1') > 0.05; };
     return [...document.querySelectorAll(sel)].filter(vis).length >= 6;
   }, BOTAO_MES), 2500, 'seletorMesAberto').catch(() => false);
@@ -682,8 +683,15 @@ async function lerSeletorMes(page) {
     if (!ano) for (const b of bts) { const m = (b.getAttribute('aria-label') || '').match(/(19|20)\d{2}/); if (m) { ano = parseInt(m[0], 10); break; } }
     const s = bts.find(b => b.classList.contains('selected'));
     const vis = (el) => { const r = el.getBoundingClientRect(); return r.width >= 2 && r.height >= 2; };
-    return { ano, mesMarcado: s ? (s.textContent || '').trim() : '', visiveis: bts.filter(vis).length };
-  }, BOTAO_MES), 2500, 'lerSeletorMes').catch(() => ({ ano: null, mesMarcado: '', visiveis: 0 }));
+    // o que o MOTOR tem selecionado (fonte da verdade) e o que esta nos inputs
+    let fp = null;
+    for (const el of cal.querySelectorAll('input')) if (el._flatpickr) { fp = el._flatpickr; break; }
+    const d = fp && fp.selectedDates && fp.selectedDates[0];
+    const motor = d ? `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}` : '';
+    const oculto = (cal.querySelector('input[type=hidden]') || {}).value || '';
+    const visivel = (cal.querySelector('input[type=text]') || {}).value || '';
+    return { ano, mesMarcado: s ? (s.textContent || '').trim() : '', visiveis: bts.filter(vis).length, motor, oculto, visivel, temFp: !!fp };
+  }, BOTAO_MES), 2500, 'lerSeletorMes').catch(() => ({ ano: null, mesMarcado: '', visiveis: 0, motor: '', oculto: '', visivel: '', temFp: false }));
 }
 /* Clique "a prova de card": o card .month-picker-btn pode ficar NA FRENTE do
    balao (igual ao Aplicar da antecipacao). Desligo o card, clico forcado, religo.
@@ -753,22 +761,45 @@ async function definirMesAluguel(page, conta, ano, mesIdx) {
     }
     if (info.ano && info.ano !== ano) console.log(`  ${conta.nome}: ATENCAO: o ano do seletor ficou ${info.ano}, nao ${ano}.`);
 
-    // 3) CLICA o mes: primeiro pelo aria-label exato ("Dezembro 1, 2026"),
-    //    senao pelo texto "Dez".
+    // 3) SELECIONA o mes. O clique real forcado NAO foi aceito pelo motor no
+    //    teste (marcado seguia "Nov"), entao e uma CASCATA: a cada jeito,
+    //    confere no motor se o mes virou; para no primeiro que funcionar.
     const porAria = page.locator(`${BOTAO_MES}[aria-label^="${MESES_PT[mesIdx]} 1, ${ano}"]`).first();
     const porTexto = page.locator(BOTAO_MES).filter({ hasText: new RegExp(`^\\s*${curto}\\s*$`, 'i') }).first();
-    let clicou = false;
-    for (const loc of [porAria, porTexto]) {
-      if (!(await loc.count().catch(() => 0))) continue;
-      if (await clicarNoSeletor(page, loc)) { clicou = true; break; }
-    }
-    if (!clicou) {
+    const alvo = (await porAria.count().catch(() => 0)) ? porAria : porTexto;
+    if (!(await alvo.count().catch(() => 0))) {
       await dumpPaginaCompleta(page, `aluguel_seletor_mes_${limpo(conta.nome)}.html`);
       throw new Error(`nao achei o botao do mes "${curto}" no seletor`);
     }
-    await espera(500);
-    info = await lerSeletorMes(page);
-    console.log(`  ${conta.nome}: cliquei "${curto}" — mes marcado agora "${info.mesMarcado || '?'}", ano ${info.ano || '?'}.`);
+    const mesOk = (i) => i.motor === `${mm}/${ano}` || (new RegExp(`^\\s*${curto}\\s*$`, 'i')).test(i.mesMarcado) || i.oculto === `${mm}/${ano}` || i.visivel === `${mm}/${ano}`;
+    const jeitos = [
+      ['clique real', async () => { await clicarNoSeletor(page, alvo); }],
+      ['click() no elemento', async () => { await alvo.evaluate(el => el.click()); }],
+      ['eventos de mouse', async () => { await alvo.evaluate(el => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); }); }],
+      ['API do flatpickr (setDate)', async () => { await page.evaluate(({ ano, mesIdx }) => {
+        const cal = document.querySelector('.osui-monthpicker') || document;
+        for (const el of cal.querySelectorAll('input')) if (el._flatpickr && el._flatpickr.setDate) { el._flatpickr.setDate(new Date(ano, mesIdx, 1), true); return; }
+      }, { ano, mesIdx }); }],
+      ['digitar MM/AAAA no campo', async () => {
+        const inp = page.locator('.osui-monthpicker input[type=text]').first();
+        await inp.click({ timeout: 2000, force: true }).catch(() => {});
+        await page.keyboard.press('Control+A'); await page.keyboard.press('Delete');
+        await page.keyboard.type(`${mm}/${ano}`, { delay: 60 }); await page.keyboard.press('Enter');
+      }],
+    ];
+    let comoFoi = '';
+    for (const [nome, fazer] of jeitos) {
+      try { await fazer(); } catch (e) { console.log(`  ${conta.nome}: (${nome} falhou: ${e.message.split('\n')[0]})`); }
+      await espera(450);
+      info = await lerSeletorMes(page);
+      if (mesOk(info)) { comoFoi = nome; break; }
+      console.log(`  ${conta.nome}: ${nome} -> motor "${info.motor || '?'}", marcado "${info.mesMarcado || '?'}", campo "${info.visivel || info.oculto || '?'}" (nao virou ${curto}).`);
+    }
+    if (!comoFoi) {
+      await dumpPaginaCompleta(page, `aluguel_seletor_mes_${limpo(conta.nome)}.html`);
+      throw new Error(`nenhum jeito de clicar selecionou "${curto}" no seletor (motor "${info.motor || '?'}", flatpickr ${info.temFp ? 'achado' : 'NAO achado'})`);
+    }
+    console.log(`  ${conta.nome}: mes ${curto}/${ano} selecionado (${comoFoi}) — motor "${info.motor || '?'}", marcado "${info.mesMarcado || '?'}", campo "${info.visivel || info.oculto || '?'}".`);
 
     // 4) APLICA (se o balao ainda estiver aberto) e CONFERE o rotulo do card.
     if (await seletorMesAberto(page)) {
@@ -792,9 +823,19 @@ async function baixarAluguel(page, conta, opt) {
   await clicar(page, ['Recebimentos', /recebimentos/i], { timeout: 20000 });
   await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
   await espera(1500);
-  await clicar(page, [/d[ée]bitos e ajustes/i], { timeout: 12000 });
-  await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
-  await espera(1800);
+  // Aba "Debitos e ajustes": <div id="RecebimentoDebitos"><button role=tab aria-selected=...>.
+  // No teste, na 2a tentativa o clique nao pegou e o robo ficou na aba Pagos.
+  // Entao clico e CONFIRO (aria-selected=true e o card do mes na tela), ate 3x.
+  const abaAtiva = async () => (await page.locator('#RecebimentoDebitos button[aria-selected="true"]').count().catch(() => 0)) > 0
+    && await page.locator('.month-picker-btn').first().isVisible({ timeout: 1500 }).catch(() => false);
+  for (let t = 1; t <= 3 && !(await abaAtiva()); t++) {
+    const aba = page.locator('#RecebimentoDebitos button[role="tab"]').first();
+    if (await aba.count().catch(() => 0)) await aba.click({ timeout: 5000 }).catch(() => clicar(page, [/d[ée]bitos e ajustes/i], { timeout: 8000 }));
+    else await clicar(page, [/d[ée]bitos e ajustes/i], { timeout: 12000 });
+    await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
+    await espera(1800);
+  }
+  if (!(await abaAtiva())) throw new Error('a aba "Debitos e ajustes" nao ficou ativa');
 
   // Tipo de ajuste: LE o valor selecionado; so mexe se NAO for Aluguel.
   const tipoSel = page.locator('[data-testid="simple-dropdown-select--text-selected"]').first();
