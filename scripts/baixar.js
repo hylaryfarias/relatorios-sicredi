@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.57 (paralelo com --lotes N; login em fila pra nao cruzar o codigo; mostra a cada passo QUAIS lojas estao rodando agora e o progresso X/total)';
+const VERSAO = 'v11.58 (novo: --aluguel baixa o aluguel de maquinas em Recebimentos > Debitos e ajustes, periodo mensal via --mes)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -630,6 +630,84 @@ function comPortaoLogin(fn) {
   return anterior.then(fn).finally(() => liberar());
 }
 
+/* -------- ALUGUEL DE MAQUINAS: Recebimentos > Debitos e ajustes --------
+   Tela diferente das outras: o periodo e MENSAL (seletor de mes, nao intervalo
+   de datas) e o Tipo de ajuste e "Aluguel". O Exportar abre o MESMO modal dos
+   outros relatorios (Tipo de arquivo = Excel -> "Gerar arquivo" baixa), entao a
+   descida do download reaproveita baixar(). */
+const MESES_CURTO = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+const MESES_LONGO = ['Janeiro', 'Fevereiro', 'Marco', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+
+async function definirMesAluguel(page, conta, ano, mesIdx) {
+  const curto = MESES_CURTO[mesIdx];
+  const alvo = new RegExp(`${MESES_LONGO[mesIdx]}\\s*/\\s*${ano}`, 'i');
+  // Ja esta no mes certo? O campo "Periodo" mostra "Dezembro / 2026".
+  if (await page.getByText(alvo).first().isVisible({ timeout: 2500 }).catch(() => false)) {
+    console.log(`  ${conta.nome}: periodo ja em ${MESES_LONGO[mesIdx]}/${ano}.`);
+    return;
+  }
+  // Abre o seletor de mes (icone de calendario do "Periodo"). Pode alternar a
+  // cada clique, entao tenta ate os botoes de mes aparecerem.
+  let aberto = false;
+  for (let i = 0; i < 6 && !aberto; i++) {
+    try { await page.locator('[data-testid="calendar-trigger-icon"]').first().click({ timeout: 2500, force: true }); }
+    catch { try { await clicar(page, [/per[ií]odo/i], { timeout: 2500 }); } catch { /* */ } }
+    await espera(700);
+    aberto = await page.getByText(new RegExp(`^\\s*${curto}\\s*$`, 'i')).first().isVisible({ timeout: 800 }).catch(() => false);
+  }
+  // Ajusta o ANO pelas setas ‹ › ate bater (quase sempre ja e o ano corrente).
+  for (let p = 0; p < 14; p++) {
+    const txt = await page.locator('text=/^\\s*(19|20)\\d{2}\\s*$/').first().textContent({ timeout: 1500 }).catch(() => '');
+    const atual = parseInt(String(txt).trim(), 10);
+    if (!atual || atual === ano) break;
+    const prev = atual > ano;
+    let clicou = false;
+    const seletores = prev
+      ? ['button:has-text("‹")', '[aria-label*="anter" i]', '[aria-label*="prev" i]', '.prev']
+      : ['button:has-text("›")', '[aria-label*="prox" i]', '[aria-label*="next" i]', '.next'];
+    for (const sel of seletores) {
+      try { const b = page.locator(sel).first(); if (await b.isVisible({ timeout: 500 })) { await b.click({ timeout: 1500 }); clicou = true; break; } } catch { /* */ }
+    }
+    if (!clicou) break;
+    await espera(400);
+  }
+  // Clica o mes e aplica.
+  await clicar(page, [new RegExp(`^\\s*${curto}\\s*$`, 'i')], { timeout: 6000 });
+  await espera(500);
+  try { await aplicarPeriodo(page); }
+  catch { await clicar(page, [/^\s*aplicar\s*$/i, /aplicar/i], { timeout: 6000 }); }
+  await espera(1500);
+}
+
+async function baixarAluguel(page, conta, opt) {
+  const ano = opt.aluguelAno, mesIdx = opt.aluguelMesIdx;
+  console.log(`  ${conta.nome}: Recebimentos > Debitos e ajustes (aluguel ${MESES_LONGO[mesIdx]}/${ano})...`);
+  await clicar(page, ['Recebimentos', /recebimentos/i], { timeout: 20000 });
+  await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
+  await espera(1500);
+  await clicar(page, [/d[ée]bitos e ajustes/i], { timeout: 12000 });
+  await espera(1800);
+  // Tipo de ajuste = Aluguel (costuma ja vir Aluguel; garante sem travar se nao abrir).
+  try {
+    await clicar(page, [/tipo de ajuste/i], { timeout: 4000 });
+    await espera(500);
+    await clicar(page, [/^\s*aluguel\s*$/i], { timeout: 4000 });
+    await espera(800);
+  } catch { /* ja estava em Aluguel */ }
+  await definirMesAluguel(page, conta, ano, mesIdx);
+  await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+  await espera(2500);
+  // Exportar -> modal (Tipo de arquivo = Excel) -> "Gerar arquivo" baixa. baixar()
+  // ja clica "Gerar arquivo" e espera o download.
+  return baixar(page, conta, {
+    titulo: `Aluguel de maquinas (${MESES_LONGO[mesIdx]}/${ano})`,
+    arquivoBase: `aluguel_${limpo(conta.nome)}_${ano}${String(mesIdx + 1).padStart(2, '0')}`,
+    etapas: [
+      { textos: [/^\s*exportar\s*$/i, /exportar/i], espera: 1500, timeout: 25000 },
+    ],
+  });
+}
+
 async function processarConta(browser, conta, opt = {}) {
   const ctx = await browser.newContext({ acceptDownloads: true });
   const page = await ctx.newPage();
@@ -770,8 +848,23 @@ async function processarConta(browser, conta, opt = {}) {
       }
     }
 
+    // ALUGUEL DE MAQUINAS (Recebimentos > Debitos e ajustes). So com --aluguel.
+    // Periodo mensal. Duas tentativas; o print do erro sai no catch de fora.
+    let faltouAluguel = false;
+    for (let tentativa = 1; quais.aluguel && tentativa <= 2; tentativa++) {
+      try {
+        feitos.push(await baixarAluguel(page, conta, opt));
+        faltouAluguel = false;
+        break;
+      } catch (e) {
+        faltouAluguel = true;
+        if (tentativa === 1) { console.log(`  ${conta.nome}: aluguel nao veio, tentando de novo... (${e.message})`); await espera(1500); }
+        else { console.log(`  ${conta.nome}: faltou o aluguel — marcado para refazer.`); }
+      }
+    }
+
     await ctx.close();
-    return { conta: conta.nome, ok: true, faltouAntecip: faltouAntecip || faltouReceb, arquivos: feitos };
+    return { conta: conta.nome, ok: true, faltouAntecip: faltouAntecip || faltouReceb || faltouAluguel, arquivos: feitos };
   } catch (e) {
     // print da tela para entender o que travou
     try {
@@ -790,6 +883,8 @@ async function main() {
   /* Argumentos da linha de comando:
        --vendas / --antecipacao / --recebimentos   escolhe QUAIS relatorios baixar
          (pode combinar: "--vendas --recebimentos"). Sem nenhum, baixa os TRES.
+       --aluguel              aluguel de maquinas (Recebimentos > Debitos e ajustes).
+                              Periodo MENSAL: use --mes 2026-12 (sem --mes, mes atual).
        --so-vendas            atalho para so vendas
        --mes 2026-08 (ou 08)  periodo = o mes inteiro (ex.: agosto)
        --de 01/08/2026 --ate 31/08/2026   periodo por datas
@@ -799,7 +894,7 @@ async function main() {
        nomes/logins soltos    roda SO essas lojas (ex.: 02 isa02)
      Sem nada: 7 dias, os tres relatorios detalhados, todas as lojas, 4 em paralelo. */
   const rawArgs = process.argv.slice(2);
-  const opt = { de: null, ate: null, deISO: null, ateISO: null, quais: { vendas: false, antecip: false, receb: false } };
+  const opt = { de: null, ate: null, deISO: null, ateISO: null, quais: { vendas: false, antecip: false, receb: false, aluguel: false } };
   let escolheu = false;
   const filtro = [];
   for (let i = 0; i < rawArgs.length; i++) {
@@ -808,6 +903,7 @@ async function main() {
     else if (a === '--so-vendas' || a === '--somente-vendas') { opt.quais.vendas = true; escolheu = true; }
     else if (a === '--antecipacao' || a === '--antecipação' || a === '--antecip' || a === '--antecipacoes') { opt.quais.antecip = true; escolheu = true; }
     else if (a === '--recebimentos' || a === '--recebimento' || a === '--receb') { opt.quais.receb = true; escolheu = true; }
+    else if (a === '--aluguel' || a === '--alugueis' || a === '--aluguéis') { opt.quais.aluguel = true; escolheu = true; }
     else if (a === '--de') opt.de = rawArgs[++i];
     else if (a === '--ate' || a === '--até') opt.ate = rawArgs[++i];
     else if (a === '--mes' || a === '--mês') opt.mes = rawArgs[++i];
@@ -831,6 +927,20 @@ async function main() {
   const paraISO = (br) => { const p = String(br).match(/(\d{2})\/(\d{2})\/(\d{4})/); return p ? `${p[3]}-${p[2]}-${p[1]}` : null; };
   if (opt.de && opt.ate) { opt.deISO = paraISO(opt.de); opt.ateISO = paraISO(opt.ate); }
 
+  /* Aluguel usa SELETOR DE MES (nao intervalo). O mes vem do --mes; senao do mes
+     de --de; senao o mes corrente. Guardo ano + indice (0-11) pro seletor. */
+  if (opt.quais.aluguel) {
+    let am = null;
+    if (opt.mes) {
+      const mm = String(opt.mes).match(/(\d{4})[-/.](\d{1,2})/) || String(opt.mes).match(/^(\d{1,2})$/);
+      if (mm && mm.length === 3) am = { ano: +mm[1], mes: +mm[2] };
+      else if (mm) am = { ano: new Date().getFullYear(), mes: +mm[1] };
+    }
+    if (!am && opt.de) { const p = String(opt.de).match(/(\d{2})\/(\d{2})\/(\d{4})/); if (p) am = { ano: +p[3], mes: +p[2] }; }
+    if (!am) { const d = new Date(); am = { ano: d.getFullYear(), mes: d.getMonth() + 1 }; }
+    opt.aluguelAno = am.ano; opt.aluguelMesIdx = am.mes - 1;
+  }
+
   if (filtro.length) {
     contas = contas.filter(c => filtro.includes(String(c.nome).toLowerCase())
                              || filtro.includes(String(c.login).toLowerCase()));
@@ -840,7 +950,7 @@ async function main() {
   console.log(`\n=== Robo Sicredi ${VERSAO} ===`);
   console.log(`Modo: ${MODO} | Lojas: ${contas.length}`
     + (filtro.length ? ` (so: ${contas.map(c => c.nome).join(', ')})` : ''));
-  const quaisNomes = [opt.quais.vendas && 'vendas', opt.quais.antecip && 'antecipacao', opt.quais.receb && 'recebimentos'].filter(Boolean).join(' + ');
+  const quaisNomes = [opt.quais.vendas && 'vendas', opt.quais.antecip && 'antecipacao', opt.quais.receb && 'recebimentos', opt.quais.aluguel && `aluguel (${MESES_LONGO[opt.aluguelMesIdx]}/${opt.aluguelAno})`].filter(Boolean).join(' + ');
   console.log(`Relatorios: ${quaisNomes} (detalhados)`
     + ` | Periodo: ${opt.de && opt.ate ? `${opt.de} a ${opt.ate}` : (opt.quais.receb ? 'Ultimos 7 dias / Essa Semana' : 'Ultimos 7 dias')}\n`);
 
