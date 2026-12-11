@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.58 (novo: --aluguel baixa o aluguel de maquinas em Recebimentos > Debitos e ajustes, periodo mensal via --mes)';
+const VERSAO = 'v11.59 (--aluguel: quando falha, tira print e salva o HTML da tela em erros\\ pra acertar os seletores)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -273,12 +273,12 @@ async function preencherData(campo, iso, br) {
 }
 /* Salva a PAGINA INTEIRA (pra eu ver tudo: campos, overlay e Aplicar no estado
    real). Guarda em erros/antecipacao_pagina_completa.html. */
-async function dumpPaginaCompleta(page) {
+async function dumpPaginaCompleta(page, nome = 'antecipacao_pagina_completa.html') {
   try {
     const html = await comTimeout(page.content(), 6000, 'dumpPaginaCompleta');
     fs.mkdirSync(PASTA_ERROS, { recursive: true });
-    fs.writeFileSync(path.join(PASTA_ERROS, 'antecipacao_pagina_completa.html'), html);
-    console.log('  (salvei a pagina inteira em erros\\antecipacao_pagina_completa.html)');
+    fs.writeFileSync(path.join(PASTA_ERROS, nome), html);
+    console.log(`  (salvei a pagina inteira em erros\\${nome})`);
   } catch { /* */ }
 }
 /* acha os DOIS campos de data do popup (inicial e final), como elementos
@@ -849,7 +849,7 @@ async function processarConta(browser, conta, opt = {}) {
     }
 
     // ALUGUEL DE MAQUINAS (Recebimentos > Debitos e ajustes). So com --aluguel.
-    // Periodo mensal. Duas tentativas; o print do erro sai no catch de fora.
+    // Periodo mensal. Duas tentativas; a cada falha tira print + salva o HTML em erros\\.
     let faltouAluguel = false;
     for (let tentativa = 1; quais.aluguel && tentativa <= 2; tentativa++) {
       try {
@@ -858,8 +858,16 @@ async function processarConta(browser, conta, opt = {}) {
         break;
       } catch (e) {
         faltouAluguel = true;
+        // Print + HTML da tela NO MOMENTO do erro (o catch de fora nao roda, porque
+        // a loja segue "ok"). E por esse print que a gente acerta os seletores.
+        try {
+          fs.mkdirSync(PASTA_ERROS, { recursive: true });
+          await page.screenshot({ path: path.join(PASTA_ERROS, `aluguel_${limpo(conta.nome)}_${hoje()}_t${tentativa}.png`), fullPage: true });
+          console.log(`  ${conta.nome}: print do aluguel em erros\\aluguel_${limpo(conta.nome)}_${hoje()}_t${tentativa}.png`);
+        } catch { /* sem print */ }
+        await dumpPaginaCompleta(page, `aluguel_pagina_completa_${limpo(conta.nome)}_t${tentativa}.html`);
         if (tentativa === 1) { console.log(`  ${conta.nome}: aluguel nao veio, tentando de novo... (${e.message})`); await espera(1500); }
-        else { console.log(`  ${conta.nome}: faltou o aluguel — marcado para refazer.`); }
+        else { console.log(`  ${conta.nome}: faltou o aluguel — marcado para refazer. (${e.message})`); }
       }
     }
 
