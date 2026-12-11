@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.64 (--aluguel: detector de seletor aberto pelos sinais reais do portal (classe osui-tooltip--is-open / aria-hidden do balao) — antes achava aberto com ele fechado e nem clicava no icone)';
+const VERSAO = 'v11.65 (resumo diz QUAL relatorio faltou em cada loja — "Faltou aluguel: 04" — e so conta como certa a loja que baixou tudo)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -1117,7 +1117,8 @@ async function processarConta(browser, conta, opt = {}) {
     }
 
     await ctx.close();
-    return { conta: conta.nome, ok: true, faltouAntecip: faltouAntecip || faltouReceb || faltouAluguel, arquivos: feitos };
+    const faltou = [faltouAntecip && 'antecipacao', faltouReceb && 'recebimentos', faltouAluguel && 'aluguel'].filter(Boolean);
+    return { conta: conta.nome, ok: true, faltou, faltouAntecip: faltou.length > 0, arquivos: feitos };
   } catch (e) {
     // print da tela para entender o que travou
     try {
@@ -1237,7 +1238,8 @@ async function main() {
       const r = await processarConta(browser, conta, opt);
       resultados.push(r);
       emAndamento.delete(conta.nome);
-      const marca = r.ok ? 'OK' : (r.captcha ? 'CAPTCHA' : 'FALHOU');
+      const marca = !r.ok ? (r.captcha ? 'CAPTCHA' : 'FALHOU')
+        : (r.faltou && r.faltou.length ? `FALTOU ${r.faltou.join('+')}` : 'OK');
       console.log(`-- ${conta.nome}: ${marca} (${resultados.length}/${total} prontas)  |  ${lote()}`);
     }
   }
@@ -1245,13 +1247,19 @@ async function main() {
   await browser.close();
 
   // resumo final
-  const ok = resultados.filter(r => r.ok);
+  const ok = resultados.filter(r => r.ok);                         // logou e terminou
+  const completas = ok.filter(r => !(r.faltou && r.faltou.length)); // baixou TUDO que pediu
+  const incompletas = ok.filter(r => r.faltou && r.faltou.length);  // logou, mas faltou relatorio
   const captcha = resultados.filter(r => !r.ok && r.captcha);
   const falhou = resultados.filter(r => !r.ok && !r.captcha);
-  const faltaAntecip = resultados.filter(r => r.ok && r.faltouAntecip);
   console.log('\n=================== RESUMO ===================');
-  console.log(`Baixaram certo: ${ok.length} de ${resultados.length}`);
-  if (faltaAntecip.length) console.log(`Vendas OK mas faltou antecipacao/recebimentos (rode de novo so essas): ${faltaAntecip.map(r => r.conta).join(', ')}`);
+  console.log(`Baixaram tudo certo: ${completas.length} de ${resultados.length}`);
+  if (incompletas.length) {
+    // agrupa por relatorio que faltou: "Faltou aluguel (rode de novo so essas): 04"
+    const porRel = {};
+    for (const r of incompletas) for (const f of r.faltou) (porRel[f] = porRel[f] || []).push(r.conta);
+    for (const [rel, lojas] of Object.entries(porRel)) console.log(`Faltou ${rel} (rode de novo so essas): ${lojas.join(', ')}`);
+  }
   if (captcha.length) console.log(`Faltaram (CAPTCHA, complete voce): ${captcha.map(r => r.conta).join(', ')}`);
   if (falhou.length) falhou.forEach(r => console.log(`Erro em ${r.conta}: ${r.erro}`));
   console.log('=============================================\n');
