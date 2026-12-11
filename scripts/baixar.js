@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.59 (--aluguel: quando falha, tira print e salva o HTML da tela em erros\\ pra acertar os seletores)';
+const VERSAO = 'v11.60 (--aluguel: seletores reais da tela Debitos e ajustes — icone calendar-trigger-icon-month, le ano/mes do seletor, clica o mes, Aplicar e confere o rotulo antes de exportar)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -339,7 +339,13 @@ async function dumpPeriodoDOM(page) {
     console.log('  (salvei o HTML da area de periodo em erros\\antecipacao_periodo_dom.html)');
   } catch { /* */ }
 }
-async function abrirPeriodoAntecipacao(page) {
+/* Parametros (o aluguel passa os seus):
+     aberto(page)  diz se o popup abriu (padrao: tooltip do periodo por datas)
+     icone         seletor da IMAGEM do calendario (padrao: calendar-trigger-icon)
+     gatilho       seletor do elemento clicavel em volta do icone */
+async function abrirPeriodoAntecipacao(page, aberto = popupPeriodoAberto,
+  icone = '[data-testid="calendar-trigger-icon"]',
+  gatilho = '[data-testid="generic-calendar-icon-calendar"] a') {
   /* Mesmo calendario do vendas; so muda a abertura (no vendas e o botao "Outro
      período", aqui e o ICONE de calendario que abre um osui-tooltip). Esse tooltip
      ALTERNA a cada clique — se eu clicar varias vezes rapido, abro e FECHO. Entao:
@@ -348,13 +354,13 @@ async function abrirPeriodoAntecipacao(page) {
   /* Espera LEVE (sem estourar tempo): fim das requisicoes e o icone visivel.
      Esperas longas demais estouravam o limite e sobrava pouco pro clique. */
   await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
-  await page.locator('[data-testid="calendar-trigger-icon"]').first()
+  await page.locator(icone).first()
     .waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
   await espera(1800);
-  if (await popupPeriodoAberto(page)) return true; // (abrindo o calendario)
+  if (await aberto(page)) return true; // (abrindo o calendario)
 
   const centroIcone = async () => {
-    const el = page.locator('[data-testid="calendar-trigger-icon"]').first();
+    const el = page.locator(icone).first();
     await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
     const b = await el.boundingBox();
     if (!b) throw new Error('sem box da imagem do icone');
@@ -367,36 +373,36 @@ async function abrirPeriodoAntecipacao(page) {
     // a) clique de mouse no centro exato da imagem (igual a pessoa)
     async () => { const { x, y } = await centroIcone(); await page.mouse.move(x, y, { steps: 4 }); await espera(120); await page.mouse.down(); await espera(70); await page.mouse.up(); },
     // b) clique forcado na imagem (Playwright)
-    async () => page.locator('[data-testid="calendar-trigger-icon"]').first().click({ timeout: 2500, force: true }),
+    async () => page.locator(icone).first().click({ timeout: 2500, force: true }),
     // c) clique no link <a> do icone
-    async () => page.locator('[data-testid="generic-calendar-icon-calendar"] a').first().click({ timeout: 2500, force: true }),
+    async () => page.locator(gatilho).first().click({ timeout: 2500, force: true }),
     // d) teclado: Enter no link
-    async () => { const a = page.locator('[data-testid="generic-calendar-icon-calendar"] a').first(); await a.focus({ timeout: 2000 }); await a.press('Enter'); },
+    async () => { const a = page.locator(gatilho).first(); await a.focus({ timeout: 2000 }); await a.press('Enter'); },
     // e) eventos de mouse via JS + API OutSystems (blindado)
-    async () => comTimeout(page.evaluate(() => {
+    async () => comTimeout(page.evaluate(({ icone, gatilho }) => {
       const w = document.querySelector('.osui-tooltip.custom-range-picker');
       try { const O = window.OutSystems; const api = (O && O.OSUI && O.OSUI.Patterns && O.OSUI.Patterns.TooltipAPI) || (O && O.OSUI && O.OSUI.patterns && O.OSUI.patterns.TooltipAPI); if (api && api.Open && w) { try { api.Open(w.id); } catch {} try { api.Open(w.getAttribute('name')); } catch {} } } catch {}
-      const t = document.querySelector('[data-testid="generic-calendar-icon-calendar"] a') || document.querySelector('[data-testid="calendar-trigger-icon"]');
+      const t = document.querySelector(gatilho) || document.querySelector(icone);
       if (t) { try { t.scrollIntoView({ block: 'center' }); } catch {} for (const e of ['mouseenter', 'mouseover', 'mousedown', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(e, { bubbles: true, cancelable: true, view: window })); }
-    }), 3000, 'abrir via JS'),
+    }, { icone, gatilho }), 3000, 'abrir via JS'),
   ];
   for (let i = 0; i < 8; i++) {
-    if (await popupPeriodoAberto(page)) return true;
+    if (await aberto(page)) return true;
     try { await cliques[i % cliques.length](); } catch { /* */ }
     await espera(700);
-    if (await popupPeriodoAberto(page)) return true; // abriu? para na hora
+    if (await aberto(page)) return true; // abriu? para na hora
   }
   return false;
 }
 /* Rede de seguranca: se o robo nao abrir o calendario da antecipacao sozinho,
    pede pra pessoa clicar (modo local) e detecta quando abrir — dai segue sozinho. */
-async function esperarHumanoAbrirPeriodo(page, loja) {
-  console.log(`\n  >>> ${loja}: nao consegui abrir o calendario da antecipacao sozinho.`);
+async function esperarHumanoAbrirPeriodo(page, loja, oQue = 'o calendario da antecipacao', aberto = popupPeriodoAberto) {
+  console.log(`\n  >>> ${loja}: nao consegui abrir ${oQue} sozinho.`);
   console.log('  >>> CLIQUE no icone de calendario do "Período" (canto direito da tela).');
-  console.log('  >>> Assim que abrir, eu sigo sozinho (preencho as datas e baixo). Esperando ate 90s...\n');
+  console.log('  >>> Assim que abrir, eu sigo sozinho. Esperando ate 90s...\n');
   const ate = Date.now() + 90000;
   while (Date.now() < ate) {
-    if (await popupPeriodoAberto(page)) { console.log(`  >>> ${loja}: abriu, obrigado! seguindo.\n`); return true; }
+    if (await aberto(page)) { console.log(`  >>> ${loja}: abriu, obrigado! seguindo.\n`); return true; }
     await espera(1000);
   }
   return false;
@@ -406,17 +412,18 @@ async function esperarHumanoAbrirPeriodo(page, loja) {
    e fica no calendario flatpickr (fora do tooltip). Miro nele direto; se nao der
    por clique normal, aciono o clique no proprio motor (ignora overlay). */
 async function aplicarPeriodo(page) {
-  const btn = page.locator('[data-testid="generic-calendar-button-aplicar"], button.btn-apply').first();
+  // Tambem o Aplicar do seletor de MES (aluguel): data-testid="button-apply-filter-month".
+  const btn = page.locator('[data-testid="generic-calendar-button-aplicar"], [data-testid="button-apply-filter-month"], button.btn-apply').first();
   // O card invisivel (.data-range-picker-btn) pode ficar NA FRENTE do botao
   // Aplicar: um clique forcado "sem desligar" cai no card (nao no botao) e o
   // OutSystems ignora. Entao desligo o card, clico FORCADO no Aplicar (clique
   // real que cai no botao) e religo.
   const desliga = () => comTimeout(page.evaluate(() => {
-    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"]').forEach(b => { b.style.pointerEvents = 'none'; });
+    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"], .month-picker-btn, [id$="mont_picker_btn"]').forEach(b => { b.style.pointerEvents = 'none'; });
     document.querySelectorAll('.flatpickr-calendar').forEach(c => { c.style.pointerEvents = 'auto'; });
   }), 2500, 'desliga card (aplicar)').catch(() => {});
   const religa = () => comTimeout(page.evaluate(() => {
-    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"]').forEach(b => { b.style.pointerEvents = ''; });
+    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"], .month-picker-btn, [id$="mont_picker_btn"]').forEach(b => { b.style.pointerEvents = ''; });
   }), 2500, 'religa card (aplicar)').catch(() => {});
 
   await btn.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
@@ -428,7 +435,7 @@ async function aplicarPeriodo(page) {
   if (ok) return;
   // ultimo recurso (menos confiavel): clique no motor e por texto
   const okJs = await page.evaluate(() => {
-    const b = document.querySelector('[data-testid="generic-calendar-button-aplicar"]') || document.querySelector('button.btn-apply');
+    const b = document.querySelector('[data-testid="generic-calendar-button-aplicar"]') || document.querySelector('[data-testid="button-apply-filter-month"]') || document.querySelector('button.btn-apply');
     if (b) { b.click(); return true; }
     return false;
   }).catch(() => false);
@@ -475,11 +482,11 @@ async function clicarDiaCalendario(page, br) {
   // RELIGO logo em seguida — senao o icone que abre o calendario (que fica dentro
   // do card) fica desligado e a proxima tentativa nao abre (foi o que travou).
   const desliga = () => comTimeout(page.evaluate(() => {
-    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"]').forEach(b => { b.style.pointerEvents = 'none'; });
+    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"], .month-picker-btn, [id$="mont_picker_btn"]').forEach(b => { b.style.pointerEvents = 'none'; });
     document.querySelectorAll('.flatpickr-calendar').forEach(c => { c.style.pointerEvents = 'auto'; });
   }), 2500, 'desliga card').catch(() => {});
   const religa = () => comTimeout(page.evaluate(() => {
-    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"]').forEach(b => { b.style.pointerEvents = ''; });
+    document.querySelectorAll('.data-range-picker-btn, [id$="data_range_picker_btn"], .month-picker-btn, [id$="mont_picker_btn"]').forEach(b => { b.style.pointerEvents = ''; });
   }), 2500, 'religa card').catch(() => {});
 
   const dia = page.locator(`.flatpickr-day[aria-label="${lbl}"]:not(.prevMonthDay):not(.nextMonthDay):not(.flatpickr-disabled)`).first();
@@ -525,6 +532,7 @@ async function lerPeriodoAplicado(page) {
     '[data-testid="generic-calendar-periodo-calendar"]',
     '[id$="data_range_picker_btn_labels_label"]',
     '[id$="data_range_picker_btn_labels"]',
+    '[id$="month_picker_btn_labels_label"]', // seletor de MES (aluguel): "Novembro / 2026"
   ];
   for (const s of sels) {
     const t = await page.locator(s).first().innerText({ timeout: 1500 }).catch(() => '');
@@ -634,49 +642,148 @@ function comPortaoLogin(fn) {
    Tela diferente das outras: o periodo e MENSAL (seletor de mes, nao intervalo
    de datas) e o Tipo de ajuste e "Aluguel". O Exportar abre o MESMO modal dos
    outros relatorios (Tipo de arquivo = Excel -> "Gerar arquivo" baixa), entao a
-   descida do download reaproveita baixar(). */
+   descida do download reaproveita baixar().
+
+   Seletores VISTOS no HTML real da tela (erros\aluguel_pagina_completa_01_t2.html):
+     card do periodo .......... .month-picker-btn  (rotulo [id$="month_picker_btn_labels_label"] = "Novembro / 2026")
+     icone que abre o seletor .. img[data-testid="calendar-trigger-icon-month"], dentro de .osui-tooltip__content[role=tooltip]
+     seletor de mes ........... .osui-monthpicker (flatpickr monthSelect, INLINE dentro do balao do tooltip)
+       ano ...................... input.cur-year   |  setas: .flatpickr-prev-month / .flatpickr-next-month
+       meses .................... span.flatpickr-monthSelect-month  aria-label="Dezembro 1, 2026"  texto "Dez"
+     Aplicar .................. button[data-testid="button-apply-filter-month"]
+     Tipo de ajuste ........... [data-testid="simple-dropdown-select--text-selected"] (valor) e
+                                [data-testid="simple-dropdown-select--item-aluguel"] (opcao)
+     Exportar ................. button[data-testid="botao-exportar-alugueis-debitos"] */
 const MESES_CURTO = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const MESES_LONGO = ['Janeiro', 'Fevereiro', 'Marco', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const ICONE_MES = '[data-testid="calendar-trigger-icon-month"]';
+const GATILHO_MES = `.osui-tooltip__content:has(${ICONE_MES})`;
+const BOTAO_MES = '.flatpickr-monthSelect-month';
 
+/* O seletor de MES esta aberto? Vale: o tooltip com a classe de aberto, ou os
+   botoes Jan..Dez com tamanho na tela (o calendario e inline, existe no HTML
+   mesmo fechado; so ganha tamanho quando o balao abre). */
+async function seletorMesAberto(page) {
+  return await comTimeout(page.evaluate((sel) => {
+    if (document.querySelector('.osui-tooltip.custom-range-picker.osui-tooltip--is-open')) return true;
+    const vis = (el) => { const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false; const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity || '1') > 0.05; };
+    return [...document.querySelectorAll(sel)].filter(vis).length >= 6;
+  }, BOTAO_MES), 2500, 'seletorMesAberto').catch(() => false);
+}
+/* LE o que o seletor mostra: o ano (input cur-year; senao o ano do aria-label
+   dos botoes, "Dezembro 1, 2026") e o mes marcado (.selected). */
+async function lerSeletorMes(page) {
+  return await comTimeout(page.evaluate((sel) => {
+    const cal = document.querySelector('.osui-monthpicker') || document;
+    let ano = null;
+    const inp = cal.querySelector('input.cur-year');
+    if (inp && inp.value) ano = parseInt(inp.value, 10);
+    const bts = [...cal.querySelectorAll(sel)];
+    if (!ano) for (const b of bts) { const m = (b.getAttribute('aria-label') || '').match(/(19|20)\d{2}/); if (m) { ano = parseInt(m[0], 10); break; } }
+    const s = bts.find(b => b.classList.contains('selected'));
+    const vis = (el) => { const r = el.getBoundingClientRect(); return r.width >= 2 && r.height >= 2; };
+    return { ano, mesMarcado: s ? (s.textContent || '').trim() : '', visiveis: bts.filter(vis).length };
+  }, BOTAO_MES), 2500, 'lerSeletorMes').catch(() => ({ ano: null, mesMarcado: '', visiveis: 0 }));
+}
+/* Clique "a prova de card": o card .month-picker-btn pode ficar NA FRENTE do
+   balao (igual ao Aplicar da antecipacao). Desligo o card, clico forcado, religo.
+   Se o clique real nao der, clica no motor (JS). */
+async function clicarNoSeletor(page, loc) {
+  const desliga = () => comTimeout(page.evaluate(() => {
+    document.querySelectorAll('.month-picker-btn, [id$="mont_picker_btn"]').forEach(b => { b.style.pointerEvents = 'none'; });
+    document.querySelectorAll('.flatpickr-calendar, .osui-tooltip__balloon-wrapper').forEach(c => { c.style.pointerEvents = 'auto'; });
+  }), 2500, 'desliga card (mes)').catch(() => {});
+  const religa = () => comTimeout(page.evaluate(() => {
+    document.querySelectorAll('.month-picker-btn, [id$="mont_picker_btn"]').forEach(b => { b.style.pointerEvents = ''; });
+  }), 2500, 'religa card (mes)').catch(() => {});
+  await desliga();
+  await espera(120);
+  let ok = false;
+  try { await loc.click({ timeout: 2500, force: true }); ok = true; } catch { /* */ }
+  await religa();
+  if (ok) return true;
+  try { await loc.evaluate(el => el.click()); return true; } catch { return false; }
+}
+async function clicarSetaAno(page, prev) {
+  const cls = prev ? '.flatpickr-prev-month' : '.flatpickr-next-month';
+  const sels = [`.osui-monthpicker ${cls}`, `.flatpickr-calendar ${cls}`,
+    prev ? '[aria-label*="anter" i], [aria-label*="prev" i]' : '[aria-label*="prox" i], [aria-label*="próx" i], [aria-label*="next" i]'];
+  for (const sel of sels) {
+    const b = page.locator(sel).first();
+    if (!(await b.count().catch(() => 0))) continue;
+    if (await clicarNoSeletor(page, b)) return true;
+  }
+  return false;
+}
 async function definirMesAluguel(page, conta, ano, mesIdx) {
   const curto = MESES_CURTO[mesIdx];
-  const alvo = new RegExp(`${MESES_LONGO[mesIdx]}\\s*/\\s*${ano}`, 'i');
-  // Ja esta no mes certo? O campo "Periodo" mostra "Dezembro / 2026".
-  if (await page.getByText(alvo).first().isVisible({ timeout: 2500 }).catch(() => false)) {
-    console.log(`  ${conta.nome}: periodo ja em ${MESES_LONGO[mesIdx]}/${ano}.`);
-    return;
-  }
-  // Abre o seletor de mes (icone de calendario do "Periodo"). Pode alternar a
-  // cada clique, entao tenta ate os botoes de mes aparecerem.
-  let aberto = false;
-  for (let i = 0; i < 6 && !aberto; i++) {
-    try { await page.locator('[data-testid="calendar-trigger-icon"]').first().click({ timeout: 2500, force: true }); }
-    catch { try { await clicar(page, [/per[ií]odo/i], { timeout: 2500 }); } catch { /* */ } }
-    await espera(700);
-    aberto = await page.getByText(new RegExp(`^\\s*${curto}\\s*$`, 'i')).first().isVisible({ timeout: 800 }).catch(() => false);
-  }
-  // Ajusta o ANO pelas setas ‹ › ate bater (quase sempre ja e o ano corrente).
-  for (let p = 0; p < 14; p++) {
-    const txt = await page.locator('text=/^\\s*(19|20)\\d{2}\\s*$/').first().textContent({ timeout: 1500 }).catch(() => '');
-    const atual = parseInt(String(txt).trim(), 10);
-    if (!atual || atual === ano) break;
-    const prev = atual > ano;
-    let clicou = false;
-    const seletores = prev
-      ? ['button:has-text("‹")', '[aria-label*="anter" i]', '[aria-label*="prev" i]', '.prev']
-      : ['button:has-text("›")', '[aria-label*="prox" i]', '[aria-label*="next" i]', '.next'];
-    for (const sel of seletores) {
-      try { const b = page.locator(sel).first(); if (await b.isVisible({ timeout: 500 })) { await b.click({ timeout: 1500 }); clicou = true; break; } } catch { /* */ }
+  const longo = MESES_LONGO[mesIdx];
+  const mm = String(mesIdx + 1).padStart(2, '0');
+  // Rotulo do card: "Dezembro / 2026". Aceito tambem "dez/2026", "12/2026",
+  // "Dezembro de 2026", e "Marco" com ou sem cedilha.
+  const nomeRe = MESES_PT[mesIdx].replace('ç', '[cç]');
+  const reMes = new RegExp(`(${nomeRe}|\\b${curto}\\b)`, 'i');
+  const reNum = new RegExp(`(?<!\\d)${mm}\\s*/\\s*${ano}(?!\\d)`);
+  const rotuloOk = (lbl) => !!lbl && ((reMes.test(lbl) && lbl.includes(String(ano))) || reNum.test(lbl));
+  const lerRotulo = async () => (await lerPeriodoAplicado(page)).replace(/\s+/g, ' ').trim();
+
+  let lbl = await lerRotulo();
+  console.log(`  ${conta.nome}: periodo mostrado antes: "${lbl || '(nao li)'}"`);
+  if (rotuloOk(lbl)) { console.log(`  ${conta.nome}: periodo ja em ${longo}/${ano}.`); return; }
+
+  for (let rodada = 1; rodada <= 3; rodada++) {
+    // 1) ABRE o seletor de mes (abridor da antecipacao, com o icone DESSA tela:
+    //    um clique por vez, conferindo — o icone ALTERNA, clicar sem olhar fecha).
+    let aberto = await seletorMesAberto(page);
+    if (!aberto) aberto = await abrirPeriodoAntecipacao(page, seletorMesAberto, ICONE_MES, GATILHO_MES);
+    if (!aberto && MODO === 'local') aberto = await esperarHumanoAbrirPeriodo(page, conta.nome, 'o seletor de mes do "Período" (aluguel)', seletorMesAberto);
+    if (!aberto) {
+      await dumpPaginaCompleta(page, `aluguel_seletor_mes_${limpo(conta.nome)}.html`);
+      throw new Error('nao abriu o seletor de mes do aluguel (icone calendar-trigger-icon-month)');
     }
-    if (!clicou) break;
-    await espera(400);
+    await espera(600);
+
+    // 2) LE o seletor e ajusta o ANO pelas setas ‹ › (quase sempre ja e o ano).
+    let info = await lerSeletorMes(page);
+    console.log(`  ${conta.nome}: seletor aberto — ano ${info.ano || '?'}, mes marcado "${info.mesMarcado || '?'}", ${info.visiveis} botoes de mes visiveis.`);
+    for (let p = 0; p < 14 && info.ano && info.ano !== ano; p++) {
+      if (!(await clicarSetaAno(page, info.ano > ano))) { console.log(`  ${conta.nome}: nao achei a seta de ano (estou em ${info.ano}, quero ${ano}).`); break; }
+      await espera(450);
+      info = await lerSeletorMes(page);
+    }
+    if (info.ano && info.ano !== ano) console.log(`  ${conta.nome}: ATENCAO: o ano do seletor ficou ${info.ano}, nao ${ano}.`);
+
+    // 3) CLICA o mes: primeiro pelo aria-label exato ("Dezembro 1, 2026"),
+    //    senao pelo texto "Dez".
+    const porAria = page.locator(`${BOTAO_MES}[aria-label^="${MESES_PT[mesIdx]} 1, ${ano}"]`).first();
+    const porTexto = page.locator(BOTAO_MES).filter({ hasText: new RegExp(`^\\s*${curto}\\s*$`, 'i') }).first();
+    let clicou = false;
+    for (const loc of [porAria, porTexto]) {
+      if (!(await loc.count().catch(() => 0))) continue;
+      if (await clicarNoSeletor(page, loc)) { clicou = true; break; }
+    }
+    if (!clicou) {
+      await dumpPaginaCompleta(page, `aluguel_seletor_mes_${limpo(conta.nome)}.html`);
+      throw new Error(`nao achei o botao do mes "${curto}" no seletor`);
+    }
+    await espera(500);
+    info = await lerSeletorMes(page);
+    console.log(`  ${conta.nome}: cliquei "${curto}" — mes marcado agora "${info.mesMarcado || '?'}", ano ${info.ano || '?'}.`);
+
+    // 4) APLICA (se o balao ainda estiver aberto) e CONFERE o rotulo do card.
+    if (await seletorMesAberto(page)) {
+      try { await aplicarPeriodo(page); }
+      catch { await clicar(page, [/^\s*aplicar\s*$/i, /aplicar/i], { timeout: 4000 }).catch(() => {}); }
+    }
+    await espera(2000);
+    lbl = await lerRotulo();
+    console.log(`  ${conta.nome}: periodo mostrado depois: "${lbl || '(nao li)'}"`);
+    if (rotuloOk(lbl)) { console.log(`  ${conta.nome}: periodo aplicado -> ${longo}/${ano}`); return; }
+    console.log(`  ${conta.nome}: o periodo nao ficou ${longo}/${ano} (rodada ${rodada}), tentando de novo...`);
+    await espera(800);
   }
-  // Clica o mes e aplica.
-  await clicar(page, [new RegExp(`^\\s*${curto}\\s*$`, 'i')], { timeout: 6000 });
-  await espera(500);
-  try { await aplicarPeriodo(page); }
-  catch { await clicar(page, [/^\s*aplicar\s*$/i, /aplicar/i], { timeout: 6000 }); }
-  await espera(1500);
+  await dumpPaginaCompleta(page, `aluguel_seletor_mes_${limpo(conta.nome)}.html`);
+  throw new Error(`o periodo do aluguel nao ficou ${longo}/${ano} (nao vou baixar arquivo do mes errado)`);
 }
 
 async function baixarAluguel(page, conta, opt) {
@@ -686,25 +793,40 @@ async function baixarAluguel(page, conta, opt) {
   await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
   await espera(1500);
   await clicar(page, [/d[ée]bitos e ajustes/i], { timeout: 12000 });
+  await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
   await espera(1800);
-  // Tipo de ajuste = Aluguel (costuma ja vir Aluguel; garante sem travar se nao abrir).
-  try {
-    await clicar(page, [/tipo de ajuste/i], { timeout: 4000 });
-    await espera(500);
-    await clicar(page, [/^\s*aluguel\s*$/i], { timeout: 4000 });
-    await espera(800);
-  } catch { /* ja estava em Aluguel */ }
+
+  // Tipo de ajuste: LE o valor selecionado; so mexe se NAO for Aluguel.
+  const tipoSel = page.locator('[data-testid="simple-dropdown-select--text-selected"]').first();
+  const tipo = (await tipoSel.innerText({ timeout: 4000 }).catch(() => '')).trim();
+  if (/aluguel/i.test(tipo)) console.log(`  ${conta.nome}: tipo de ajuste ja e "${tipo}".`);
+  else {
+    console.log(`  ${conta.nome}: tipo de ajuste esta "${tipo || '?'}", trocando para Aluguel...`);
+    try {
+      await tipoSel.click({ timeout: 3000 }).catch(() => clicar(page, [/tipo de ajuste/i], { timeout: 3000 }));
+      await espera(600);
+      const item = page.locator('[data-testid="simple-dropdown-select--item-aluguel"]').first();
+      if (await item.count().catch(() => 0)) await item.click({ timeout: 3000, force: true });
+      else await clicar(page, [/^\s*aluguel\s*$/i], { timeout: 4000 });
+      await espera(1000);
+    } catch (e) { console.log(`  ${conta.nome}: nao consegui trocar o tipo de ajuste (${e.message}); sigo com "${tipo}".`); }
+  }
+
   await definirMesAluguel(page, conta, ano, mesIdx);
   await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
   await espera(2500);
-  // Exportar -> modal (Tipo de arquivo = Excel) -> "Gerar arquivo" baixa. baixar()
-  // ja clica "Gerar arquivo" e espera o download.
+
+  // Exportar (botao exato dessa tela; senao por texto) -> modal -> baixar()
+  // clica "Gerar arquivo" e espera o download.
+  const btnExp = page.locator('[data-testid="botao-exportar-alugueis-debitos"]').first();
+  if (await btnExp.isVisible({ timeout: 3000 }).catch(() => false)) await btnExp.click({ timeout: 5000 });
+  else await clicar(page, [/^\s*exportar\s*$/i, /exportar/i], { timeout: 25000 });
+  await espera(1500);
+  await lidarCaptcha(page, conta.nome);
   return baixar(page, conta, {
     titulo: `Aluguel de maquinas (${MESES_LONGO[mesIdx]}/${ano})`,
     arquivoBase: `aluguel_${limpo(conta.nome)}_${ano}${String(mesIdx + 1).padStart(2, '0')}`,
-    etapas: [
-      { textos: [/^\s*exportar\s*$/i, /exportar/i], espera: 1500, timeout: 25000 },
-    ],
+    etapas: [],
   });
 }
 
