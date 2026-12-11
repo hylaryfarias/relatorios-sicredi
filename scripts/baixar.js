@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.60 (--aluguel: seletores reais da tela Debitos e ajustes — icone calendar-trigger-icon-month, le ano/mes do seletor, clica o mes, Aplicar e confere o rotulo antes de exportar)';
+const VERSAO = 'v11.61 (--aluguel: seletores reais da tela Debitos e ajustes — icone calendar-trigger-icon-month, le ano/mes do seletor, clica o mes, Aplicar e confere o rotulo antes de exportar)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -735,8 +735,8 @@ async function definirMesAluguel(page, conta, ano, mesIdx) {
     // 1) ABRE o seletor de mes (abridor da antecipacao, com o icone DESSA tela:
     //    um clique por vez, conferindo — o icone ALTERNA, clicar sem olhar fecha).
     let aberto = await seletorMesAberto(page);
+    //    Sem ajuda de pessoa: se nao abrir sozinho, falha, tira print e segue.
     if (!aberto) aberto = await abrirPeriodoAntecipacao(page, seletorMesAberto, ICONE_MES, GATILHO_MES);
-    if (!aberto && MODO === 'local') aberto = await esperarHumanoAbrirPeriodo(page, conta.nome, 'o seletor de mes do "Período" (aluguel)', seletorMesAberto);
     if (!aberto) {
       await dumpPaginaCompleta(page, `aluguel_seletor_mes_${limpo(conta.nome)}.html`);
       throw new Error('nao abriu o seletor de mes do aluguel (icone calendar-trigger-icon-month)');
