@@ -28,7 +28,7 @@ const PASTA = path.join(RAIZ, 'extratos');
 const PERFIL = path.join(RAIZ, 'perfil-chrome'); // perfil fixo do navegador (fica so no PC)
 const URL_BANCO = process.env.BANCO_URL
   || 'https://ibpj.sicredi.com.br/ib-view/loginpj/preauth.html';
-const VERSAO = 'extrato v38 (le TODAS as contas pela janela Pesquisar Contas: link trocarConta + paginas link-pagina)';
+const VERSAO = 'extrato v39 (mais rapido: sem networkidle de 15 s por conta, Pesquisar em 1 checagem, esperas menores; log mostra o tempo de cada passo)';
 
 /* Como vem CADA conta na janela "Pesquisar Contas" (medido no HTML real):
      <a class="a-link" onclick="trocarConta(10013665)">JAPI FOODS LTDA</a>
@@ -194,15 +194,29 @@ async function deslogar(page) {
   } catch { return false; }
 }
 
+/* Espera a tela da conta ficar usavel: o menu "Extrato" visivel. Volta NA HORA
+   que aparece (em vez do networkidle, que em site de banco quase nunca chega e
+   gastava os 15 s inteiros a cada conta). */
+async function esperarMenuExtrato(page, ms = 15000) {
+  const fim = Date.now() + ms;
+  while (Date.now() < fim) {
+    for (const loc of [page.getByRole('link', { name: /^\s*extrato\s*$/i }).first(), page.getByText(/^\s*extrato\s*$/i).first()]) {
+      if (await loc.isVisible({ timeout: 250 }).catch(() => false)) return true;
+    }
+    await espera(300);
+  }
+  return false;
+}
 async function abrirExtrato(page) {
   /* a tela da conta as vezes trava carregando (so o logo do Sicredi + a bolinha),
      entao o menu "Extrato" nem aparece. Espera carregar; se nao achar, recarrega
      e tenta mais uma vez antes de desistir. */
   for (let i = 0; i < 2; i++) {
-    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+    await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+    await esperarMenuExtrato(page, 12000);
     try {
       await clicar(page, [/^extrato$/i, /extrato/i], { timeout: 20000 });
-      await espera(3000);
+      await espera(2000);
       return;
     } catch (e) {
       if (i >= 1) throw e;
@@ -626,8 +640,8 @@ async function selecionarContaModal(page, c) {
       const combo = page.locator('#opcoesCombo').first();
       if (await combo.count().catch(() => 0)) {
         await combo.selectOption(c.comboValue);
-        await espera(3000);
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await espera(1500);
+        await esperarMenuExtrato(page, 15000);
         return;
       }
     } catch { /* cai para o goto por ID abaixo */ }
@@ -643,8 +657,8 @@ async function selecionarContaModal(page, c) {
       return false;
     }, c.id).catch(() => false);
     if (ok) {
-      await espera(2500);
-      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+      await espera(1200);
+      await esperarMenuExtrato(page, 15000);
       return;
     }
   }
@@ -707,7 +721,7 @@ async function main() {
      do dispositivo fica salva no perfil entre execucoes, reduzindo a tela do
      ofertaWarsaw. --disable-http2 evita o ERR_HTTP2_PROTOCOL_ERROR no login. */
   const args = ['--disable-http2', '--disable-blink-features=AutomationControlled'];
-  const opts = { headless: false, slowMo: 120, acceptDownloads: true, viewport: null, args };
+  const opts = { headless: false, slowMo: 60, acceptDownloads: true, viewport: null, args };
   const morreu = (e) => /closed|crash|Target|Session closed|context or browser|has been closed/i.test(String((e && e.message) || e));
 
   /* rodar so algumas contas: passe os numeros na linha de comando (vale para
@@ -852,16 +866,22 @@ async function main() {
             console.log(`Conta ${conta.label} — selecionando...`);
             if (modo === 'todas') await selecionarContaModal(page, conta);
             else await selecionarConta(page, sw, conta);
+            const t1 = Date.now();
             /* trocar de conta volta para a Pagina Inicial: reabre o Extrato dela */
-            await espera(1500);
+            await espera(800);
             await abrirExtrato(page);
+            const t2 = Date.now();
             await ajustarPeriodo(page, periodo, OPT.de, OPT.ate);
-            /* Pesquisar/Consultar e opcional: em algumas telas o extrato ja aparece */
-            try { await clicar(page, [/pesquisar/i, /consultar/i, /buscar/i, /filtrar/i, /aplicar/i, /visualizar/i], { timeout: 6000 }); }
-            catch { /* extrato ja carregado */ }
-            await espera(3000);
+            /* Pesquisar/Consultar e opcional (em algumas telas o extrato ja
+               aparece): UMA checagem rapida, em vez de procurar 6 textos por 6 s. */
+            const rePesq = /^\s*(pesquisar|consultar|buscar|filtrar|aplicar|visualizar)\s*$/i;
+            const btnPesq = page.locator('button, a, [role=button]').filter({ hasText: rePesq })
+              .or(page.locator('input[type=submit][value*="esquisar" i], input[type=button][value*="esquisar" i], input[type=submit][value*="onsultar" i], input[type=button][value*="onsultar" i]')).first();
+            if (await btnPesq.isVisible({ timeout: 1200 }).catch(() => false)) { await btnPesq.click().catch(() => {}); await espera(2500); }
+            else await espera(1500);
+            const t3 = Date.now();
             const nome = await baixarPlanilha(page, conta, OPT.ofx);
-            console.log(`  ok: ${nome} (${dur(Date.now() - tc)})`);
+            console.log(`  ok: ${nome} (${dur(Date.now() - tc)}: selecionar ${dur(t1 - tc)} · extrato ${dur(t2 - t1)} · periodo ${dur(t3 - t2)} · download ${dur(Date.now() - t3)})`);
             ok.push(conta.label); feito = true; reabSeguidas = 0; // baixou: zera a cascata
           } catch (e) {
             /* o Chrome caiu (banco fechou na hora da planilha): reabre, re-loga e
