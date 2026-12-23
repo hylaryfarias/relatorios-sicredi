@@ -28,7 +28,7 @@ const PASTA = path.join(RAIZ, 'extratos');
 const PERFIL = path.join(RAIZ, 'perfil-chrome'); // perfil fixo do navegador (fica so no PC)
 const URL_BANCO = process.env.BANCO_URL
   || 'https://ibpj.sicredi.com.br/ib-view/loginpj/preauth.html';
-const VERSAO = 'extrato v39 (--os-dois baixa Excel E OFX de cada conta no mesmo login; --ofx segue so OFX)';
+const VERSAO = 'extrato v38 (le TODAS as contas pela janela Pesquisar Contas: link trocarConta + paginas link-pagina)';
 
 /* Como vem CADA conta na janela "Pesquisar Contas" (medido no HTML real):
      <a class="a-link" onclick="trocarConta(10013665)">JAPI FOODS LTDA</a>
@@ -715,16 +715,14 @@ async function main() {
      (63923-4 e 63923-8), entao:
        - com digito casa EXATO so aquela conta:  node ...\\extrato-banco.js 63923-4
        - sem digito casa todas com aquele numero: node ...\\extrato-banco.js 63923 */
-  /* flags pontuais: --ofx (baixa OFX em vez de Excel), --os-dois (baixa Excel
-     E OFX de cada conta, no mesmo login), --de/--ate ou --mes (periodo por
-     datas). O resto dos argumentos sao numeros de conta (filtro). */
+  /* flags pontuais: --ofx (baixa OFX em vez de Excel), --de/--ate ou --mes
+     (periodo por datas). O resto dos argumentos sao numeros de conta (filtro). */
   const rawArgs = process.argv.slice(2);
-  const OPT = { ofx: false, ambos: false, de: null, ate: null };
+  const OPT = { ofx: false, de: null, ate: null };
   const contaArgs = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const a = rawArgs[i].toLowerCase();
     if (a === '--ofx') OPT.ofx = true;
-    else if (a === '--os-dois' || a === '--ambos' || a === '--excel-e-ofx') OPT.ambos = true;
     else if (a === '--de') OPT.de = rawArgs[++i];
     else if (a === '--ate' || a === '--até') OPT.ate = rawArgs[++i];
     else if (a === '--mes' || a === '--mês') OPT.mes = rawArgs[++i];
@@ -738,8 +736,7 @@ async function main() {
     if (m && m.length === 3) { ano = +m[1]; mes = +m[2]; } else if (m) { ano = new Date().getFullYear(); mes = +m[1]; }
     if (ano && mes >= 1 && mes <= 12) { const u = new Date(ano, mes, 0).getDate(); OPT.de = `${dd2(1)}/${dd2(mes)}/${ano}`; OPT.ate = `${dd2(u)}/${dd2(mes)}/${ano}`; }
   }
-  if (OPT.ambos) console.log('Formato: Excel E OFX (os dois, de cada conta)');
-  else if (OPT.ofx) console.log('Formato: OFX');
+  if (OPT.ofx) console.log('Formato: OFX');
   if (OPT.de && OPT.ate) console.log(`Periodo (datas): ${OPT.de} a ${OPT.ate}`);
   const filtros = contaArgs.map(s => s.replace(/\D/g, '')).filter(Boolean);
   /* contas a PULAR (lista "pular" no banco.json: nomes ou numeros de conta).
@@ -863,14 +860,8 @@ async function main() {
             try { await clicar(page, [/pesquisar/i, /consultar/i, /buscar/i, /filtrar/i, /aplicar/i, /visualizar/i], { timeout: 6000 }); }
             catch { /* extrato ja carregado */ }
             await espera(3000);
-            /* --os-dois: primeiro a planilha (Excel), depois o OFX, na mesma tela */
-            const nome = await baixarPlanilha(page, conta, OPT.ofx && !OPT.ambos);
+            const nome = await baixarPlanilha(page, conta, OPT.ofx);
             console.log(`  ok: ${nome} (${dur(Date.now() - tc)})`);
-            if (OPT.ambos) {
-              await espera(1500);
-              const nome2 = await baixarPlanilha(page, conta, true);
-              console.log(`  ok: ${nome2} (${dur(Date.now() - tc)})`);
-            }
             ok.push(conta.label); feito = true; reabSeguidas = 0; // baixou: zera a cascata
           } catch (e) {
             /* o Chrome caiu (banco fechou na hora da planilha): reabre, re-loga e
