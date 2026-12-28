@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.65 (resumo diz QUAL relatorio faltou em cada loja — "Faltou aluguel: 04" — e so conta como certa a loja que baixou tudo)';
+const VERSAO = 'v11.66 (--mes do mes corrente termina em HOJE: o portal recusa data final no futuro)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -1173,7 +1173,11 @@ async function main() {
     let ano, mes;
     if (m && m.length === 3) { ano = +m[1]; mes = +m[2]; } else if (m) { ano = new Date().getFullYear(); mes = +m[1]; }
     if (ano && mes >= 1 && mes <= 12) {
-      const ultimo = new Date(ano, mes, 0).getDate();
+      let ultimo = new Date(ano, mes, 0).getDate();
+      /* mes CORRENTE: o portal recusa data final no futuro ("Selecione um periodo
+         entre ... e <hoje+2>"), entao a data final vira HOJE. */
+      const h = new Date();
+      if (ano === h.getFullYear() && mes === h.getMonth() + 1 && h.getDate() < ultimo) ultimo = h.getDate();
       opt.de = `${dd(1)}/${dd(mes)}/${ano}`; opt.ate = `${dd(ultimo)}/${dd(mes)}/${ano}`;
     }
   }
