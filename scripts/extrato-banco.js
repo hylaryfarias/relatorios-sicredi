@@ -28,7 +28,7 @@ const PASTA = path.join(RAIZ, 'extratos');
 const PERFIL = path.join(RAIZ, 'perfil-chrome'); // perfil fixo do navegador (fica so no PC)
 const URL_BANCO = process.env.BANCO_URL
   || 'https://ibpj.sicredi.com.br/ib-view/loginpj/preauth.html';
-const VERSAO = 'extrato v39 (mais rapido: sem networkidle de 15 s por conta, Pesquisar em 1 checagem, esperas menores; log mostra o tempo de cada passo)';
+const VERSAO = 'extrato v40 (conta sem lancamentos no periodo e PULADA na hora, sem esperar o download; sai no resumo separada das que falharam; mais rapido: sem networkidle de 15 s por conta)';
 
 /* Como vem CADA conta na janela "Pesquisar Contas" (medido no HTML real):
      <a class="a-link" onclick="trocarConta(10013665)">JAPI FOODS LTDA</a>
@@ -698,7 +698,27 @@ async function baixarPlanilha(page, conta, ofx) {
   /* OFX = botao "Gerar OFX"; padrao = "Gerar Planilha" (Excel) */
   const botoes = ofx ? [/gerar ofx/i, /\bofx\b/i] : [/gerar planilha/i, /planilha/i, /exportar/i];
   await clicar(page, botoes, { timeout: 15000 });
-  const download = await dlPromise;
+  /* Conta SEM lancamentos no periodo: o banco nao gera o arquivo e mostra
+     "Para gerar um documento OFX e necessario consultar um periodo que contenha
+     lancamentos" (a planilha tem aviso parecido). Em vez de esperar 60 s pelo
+     download que nao vem, fica de olho no aviso e PULA a conta na hora. */
+  const reVazio = /per[ií]odo que contenha lan[cç]amentos|n[aã]o (h[aá]|existem|foram encontrados) lan[cç]amentos|sem lan[cç]amentos|nenhum lan[cç]amento/i;
+  let viuVazio = false;
+  const vigia = (async () => {
+    const fim = Date.now() + 60000;
+    while (Date.now() < fim && !viuVazio) {
+      if (await page.getByText(reVazio).first().isVisible({ timeout: 300 }).catch(() => false)) { viuVazio = true; return 'vazio'; }
+      await espera(500);
+    }
+    return null;
+  })();
+  const venceu = await Promise.race([dlPromise.then(d => ({ download: d })), vigia.then(v => ({ vazio: v === 'vazio' }))]);
+  if (venceu.vazio) {
+    dlPromise.catch(() => {}); // solta a espera do download
+    const err = new Error('sem lancamentos no periodo'); err.semLancamentos = true; throw err;
+  }
+  viuVazio = true; // encerra o vigia
+  const download = venceu.download;
   const ext = path.extname(download.suggestedFilename() || '') || extPref;
   const dest = destino.replace(new RegExp(extPref.replace('.', '\\.') + '$', 'i'), ext);
   try { await download.saveAs(dest); }
@@ -774,7 +794,7 @@ async function main() {
 
   let ctx, page;
   ({ c: ctx, p: page } = await novoNavegador());
-  const ok = [], falhou = [];
+  const ok = [], falhou = [], vazias = [];
   /* Reabrir o navegador exige re-logar. Para NAO ficar re-logando numa cascata
      sem fim (ex.: OFX, que o Warsaw derruba toda hora) MAS sem deixar uma conta
      teimosa (a GAMEL) impedir as outras, contamos as quedas SEGUIDAS SEM baixar
@@ -900,6 +920,11 @@ async function main() {
               catch (e2) { console.error(`  nao consegui reabrir: ${e2.message.split('\n')[0]}`); falhou.push(conta.label); feito = true; pararTudo = true; }
               continue;
             }
+            if (e.semLancamentos) {
+              console.log(`  sem lancamentos no periodo — pulada (${dur(Date.now() - tc)})`);
+              vazias.push(conta.label); feito = true; reabSeguidas = 0;
+              continue;
+            }
             console.error(`  FALHOU ${conta.label}: ${e.message.split('\n')[0]}`);
             try { await page.screenshot({ path: path.join(PASTA, `erro_${limpo(conta.label)}_${hoje()}.png`), fullPage: true }); } catch { /* */ }
             falhou.push(conta.label); feito = true;
@@ -920,6 +945,7 @@ async function main() {
 
   console.log('\n=== Resumo ===');
   console.log(`Baixadas: ${ok.length}${ok.length ? ' (' + ok.join(', ') + ')' : ''}`);
+  if (vazias.length) console.log(`Sem lancamentos no periodo (puladas): ${vazias.length} (${vazias.join(', ')})`);
   if (falhou.length) console.log(`Falharam: ${falhou.length} (${falhou.join(', ')}) — veja os prints erro_*.png em extratos\\`);
   const seg = ok.length ? ` (~${dur((Date.now() - t0) / Math.max(ok.length, 1))} por conta)` : '';
   console.log(`Tempo total: ${dur(Date.now() - t0)}${seg}`);
