@@ -1,11 +1,16 @@
 # Relatórios Sicredi — automático
 
 Baixa sozinho, todo dia, os relatórios do portal Sicredi maquininhas de todas
-as lojas, e guarda na pasta [`relatorios/`](relatorios). São dois por loja,
-sempre dos **últimos 7 dias**:
+as lojas, e guarda na pasta [`relatorios/`](relatorios). Sem opção nenhuma,
+são dois por loja, sempre dos **últimos 7 dias**:
 
-- **Vendas** — relatório simplificado
-- **Antecipação** — relatório detalhado por arranjo
+- **Vendas** — relatório detalhado
+- **Recebimentos** — pagos, relatório detalhado
+
+Opções: `--antecipacao` (detalhado por arranjo, só quando pedido), `--aluguel`
+(aluguel de máquinas, mensal, com `--mes 2026-12`), `--mes 2026-12` ou
+`--de 01/12/2026 --ate 15/12/2026` para o período, e nomes de loja no fim para
+rodar só algumas (ex.: `node scripts/baixar.js --recebimentos 11 robs`).
 
 ## Duas formas de rodar
 

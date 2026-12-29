@@ -55,7 +55,7 @@ function carregarContas() {
     + 'No GitHub, cadastre o segredo SICREDI_CONTAS.');
 }
 
-const VERSAO = 'v11.66 (--mes do mes corrente termina em HOJE: o portal recusa data final no futuro)';
+const VERSAO = 'v11.67 (padrao sem flags = vendas + recebimentos; antecipacao so com --antecipacao; --mes do mes corrente termina em hoje)';
 const espera = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* Corre uma promessa contra um relogio: se passar de `ms`, rejeita com timeout.
@@ -959,7 +959,7 @@ async function processarConta(browser, conta, opt = {}) {
   const feitos = [];
   const periodoCustom = !!(opt.de && opt.ate);
   const sufixo = periodoCustom ? `_${opt.de.replace(/\//g, '')}-${opt.ate.replace(/\//g, '')}` : '';
-  const quais = opt.quais || { vendas: true, antecip: true, receb: true };
+  const quais = opt.quais || { vendas: true, antecip: false, receb: true };
   try {
     // LOGIN + CODIGO: passa pelo portao (uma loja por vez), pra nao cruzar os
     // codigos do e-mail. Depois de logada, solta o portao e segue em paralelo.
@@ -1136,7 +1136,8 @@ async function main() {
   let contas = carregarContas();
   /* Argumentos da linha de comando:
        --vendas / --antecipacao / --recebimentos   escolhe QUAIS relatorios baixar
-         (pode combinar: "--vendas --recebimentos"). Sem nenhum, baixa os TRES.
+         (pode combinar: "--vendas --recebimentos"). Sem nenhum, baixa VENDAS +
+         RECEBIMENTOS (a antecipacao so com --antecipacao).
        --aluguel              aluguel de maquinas (Recebimentos > Debitos e ajustes).
                               Periodo MENSAL: use --mes 2026-12 (sem --mes, mes atual).
        --so-vendas            atalho para so vendas
@@ -1146,7 +1147,7 @@ async function main() {
                               O LOGIN continua 1 por vez (fila), pra nao cruzar o
                               codigo do e-mail; so os downloads e que correm juntos.
        nomes/logins soltos    roda SO essas lojas (ex.: 02 isa02)
-     Sem nada: 7 dias, os tres relatorios detalhados, todas as lojas, 4 em paralelo. */
+     Sem nada: 7 dias, vendas + recebimentos detalhados, todas as lojas, 4 em paralelo. */
   const rawArgs = process.argv.slice(2);
   const opt = { de: null, ate: null, deISO: null, ateISO: null, quais: { vendas: false, antecip: false, receb: false, aluguel: false } };
   let escolheu = false;
@@ -1165,8 +1166,8 @@ async function main() {
     else if (a.startsWith('--')) { /* flag desconhecida: ignora */ }
     else filtro.push(a);
   }
-  // sem escolha explicita: baixa os tres
-  if (!escolheu) opt.quais = { vendas: true, antecip: true, receb: true };
+  // sem escolha explicita: vendas + recebimentos (padrao pedido em 29/12/2026)
+  if (!escolheu) opt.quais = { vendas: true, antecip: false, receb: true };
   const dd = n => String(n).padStart(2, '0');
   if (opt.mes) {
     const m = String(opt.mes).match(/(\d{4})[-/.](\d{1,2})/) || String(opt.mes).match(/^(\d{1,2})$/);
